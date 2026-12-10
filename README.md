@@ -1,0 +1,57 @@
+# Kalshi Scalp Overlay
+
+Live Kalshi 15m scalping dashboard. No API key needed for market data — Kalshi's public endpoints are used directly.
+
+## What it shows
+
+| Panel | What you see |
+|-------|-------------|
+| **Chart** | YES% line chart (Kalshi) + Binance BTC price reference (live WebSocket). Dip bands at 25–30%. |
+| **Orderbook** | Live YES bid/ask ladder from Kalshi orderbook, with spread and mid price. |
+| **Scalp Signals** | Alerts when YES% drops to 25–30% inside the first 3 minutes of a 15m window — the "double dip" scalp zone. Tracks multiplier and P&L per signal. |
+
+## Files
+
+```
+index.html        # Main dashboard (Chart / Orderbook / Scalp tabs)
+css/styles.css    # All styles
+js/kalshi.js      # Kalshi public API client (markets + orderbook)
+js/scalper.js     # Dip detection engine (25-30% zone, first 3 min)
+js/app.js         # Main app: Binance WS + Kalshi polling, dual-scale chart
+manifest.json     # PWA manifest
+sw.js             # Service worker
+icons/            # App icons
+```
+
+## How it works
+
+1. **Kalshi polling** (every 4s): fetches the open 15m market and its orderbook. Calculates YES% from the mid price (best YES bid + best YES ask / 2).
+2. **Binance WebSocket**: live BTCUSDT price shown as a green reference line on the chart (left price scale) and in the header.
+3. **Chart**: YES% is the blue line on the right scale (0–100). Red bands mark the 25–30% dip zone. Binance price is the green line on the left scale.
+4. **Scalper**: if YES% touches 25–30% within the first 3 minutes of the window, it fires a BUY YES signal. Tracks multiplier vs entry and exit targets at 45–55% (hit) or 20% (stop).
+
+## Deploy to Netlify
+
+Drag the whole `trade-overlay-rebuilt/` folder onto Netlify, or connect it to a Git repo. Your site will be live at something like:
+
+```
+https://your-site.netlify.app
+```
+
+## Local testing
+
+Open `index.html` directly in any browser, or serve it with any static server:
+
+```bash
+# Python
+python -m http.server 8000
+
+# Node (if you have npx)
+npx serve .
+```
+
+Then open `http://localhost:8000`.
+
+## Disclaimer
+
+This is a data overlay, not a trading bot. It does not place orders on Kalshi. Kalshi market data is public but delayed slightly. Scalping prediction markets involves real risk — you can lose your entire deposit. Not financial advice.
