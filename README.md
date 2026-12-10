@@ -2,6 +2,8 @@
 
 Live Kalshi 15m scalping dashboard. No API key needed for market data — Kalshi's public endpoints are read through a small edge relay.
 
+**Live:** https://trade-overlay-rebuilt.pages.dev
+
 ## What it shows
 
 | Panel | What you see |
