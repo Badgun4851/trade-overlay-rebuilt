@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=9" />
+  <link rel="stylesheet" href="css/styles.css?v=10" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=13"></script>
+  <script type="module" src="js/app.js?v=14"></script>
 </head>
 <body>
   <div id="app">
@@ -82,6 +82,10 @@
         <div id="window-timer" class="win-timer">Window: —</div>
         <div id="window-target" class="win-target">Target: —</div>
         <div id="window-dip" class="win-dip">Dip: —</div>
+        <div class="win-pred">
+          <span id="pred-stats" class="win-pred-score">Pred: —</span>
+          <button id="pred-wrong" class="pred-wrong" title="Prediction wrong? Log a correction and retrain the odds" aria-label="Mark the last prediction wrong">↺</button>
+        </div>
       </div>
 
       <footer class="status-bar">
@@ -208,6 +212,17 @@
 
         <div id="scalp-list" class="scalp-list">
           <div class="scalp-empty">No scalp signals yet. Keep the chart tab open to collect them.</div>
+        </div>
+
+        <!-- Prediction journal -->
+        <div class="pred-panel">
+          <div class="pred-head">
+            <h3>Prediction Log</h3>
+            <span class="pred-note">Each 💡 call is checked 30s later. Misses retrain the odds and stay saved here for future reference.</span>
+          </div>
+          <div id="pred-log" class="pred-log">
+            <div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>
+          </div>
         </div>
       </div>
     </div>
