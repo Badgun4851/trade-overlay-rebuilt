@@ -34,9 +34,9 @@ CORS does not apply) and returns the JSON unchanged. No API key is needed.
 
 ## How it works
 
-1. **Kalshi polling** (every 4s): fetches the open 15m market and its orderbook. Calculates YES% from the mid price (best YES bid + best YES ask / 2).
-2. **Coinbase WebSocket** (public ticker feed): live BTC-USD price shown as a green reference line on the chart (left price scale) and in the header.
-3. **Chart**: YES% is the blue line on the right scale (0–100). Red bands mark the 25–30% dip zone. Coinbase price is the green line on the left scale.
+1. **Kalshi polling** (every 4s): fetches the open 15m market and its orderbook, calculates YES% from the mid price (best YES bid + best YES ask / 2), and rolls onto the next window automatically at close.
+2. **Reference price** (BRTI proxy): Kalshi's 15m markets settle on CF Benchmarks' Real Time Index averaged over the final 60 seconds. That index has no public feed, so the app averages Coinbase + Kraken + Bitstamp (the kind of exchanges BRTI is built from) and keeps a rolling 60-second average — shown next to the target as `60s ±$` ("if it settled now"). The composite prints as the green line on the chart and in the header.
+3. **Chart**: YES% is the blue line on the right scale (0–100). Red bands mark the 25–30% dip zone. Reference price is the green line on the left scale, with a single zoom button (fit / 1m / 5m / 15m / 1h).
 4. **Scalper**: if YES% touches 25–30% within the first 3 minutes of the window, it fires a BUY YES signal. Tracks multiplier vs entry and exit targets at 45–55% (hit) or 20% (stop).
 
 ## Deploy to Netlify
