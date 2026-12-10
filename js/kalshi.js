@@ -56,8 +56,20 @@ export class KalshiOrderbook {
   }
 
   updateFromAPI(data) {
-    const yes = (data.yes || []).map(e => ({ price: num(e.price), size: num(e.size) })).filter(e => e.price != null && e.size != null);
-    const no = (data.no || []).map(e => ({ price: num(e.price), size: num(e.size) })).filter(e => e.price != null && e.size != null);
+    // Kalshi now returns `orderbook_fp` with dollar-string pairs
+    // (e.g. yes_dollars: [["0.4700", "100"]]); older payloads used
+    // `yes`/`no` with cent prices. Support both.
+    const root = (data && data.orderbook_fp) ? data.orderbook_fp : (data || {});
+    const legacy = Array.isArray(root.yes) || Array.isArray(root.no);
+
+    const readSide = (arr, scale) => (arr || [])
+      .map(e => Array.isArray(e)
+        ? { price: num(e[0]) != null ? num(e[0]) * scale : null, size: num(e[1]) }
+        : { price: num(e.price) != null ? num(e.price) * scale : null, size: num(e.size) })
+      .filter(e => e.price != null && e.size != null);
+
+    const yes = readSide(legacy ? root.yes : root.yes_dollars, legacy ? 1 : 100);
+    const no = readSide(legacy ? root.no : root.no_dollars, legacy ? 1 : 100);
 
     yes.sort((a, b) => b.price - a.price);
     no.sort((a, b) => b.price - a.price);
