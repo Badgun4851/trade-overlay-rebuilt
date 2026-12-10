@@ -6,7 +6,7 @@ Live Kalshi 15m scalping dashboard. No API key needed for market data — Kalshi
 
 | Panel | What you see |
 |-------|-------------|
-| **Chart** | YES% line chart (Kalshi) + Binance BTC price reference (live WebSocket). Dip bands at 25–30%. |
+| **Chart** | YES% line chart (Kalshi) + Coinbase BTC price reference (live WebSocket). Dip bands at 25–30%. |
 | **Orderbook** | Live YES bid/ask ladder from Kalshi orderbook, with spread and mid price. |
 | **Scalp Signals** | Alerts when YES% drops to 25–30% inside the first 3 minutes of a 15m window — the "double dip" scalp zone. Tracks multiplier and P&L per signal. |
 
@@ -17,7 +17,7 @@ index.html        # Main dashboard (Chart / Orderbook / Scalp tabs)
 css/styles.css    # All styles
 js/kalshi.js      # Kalshi public API client (markets + orderbook)
 js/scalper.js     # Dip detection engine (25-30% zone, first 3 min)
-js/app.js         # Main app: Binance WS + Kalshi polling, dual-scale chart
+js/app.js         # Main app: Coinbase WS + Kalshi polling, dual-scale chart
 manifest.json     # PWA manifest
 sw.js             # Service worker
 icons/            # App icons
@@ -35,8 +35,8 @@ CORS does not apply) and returns the JSON unchanged. No API key is needed.
 ## How it works
 
 1. **Kalshi polling** (every 4s): fetches the open 15m market and its orderbook. Calculates YES% from the mid price (best YES bid + best YES ask / 2).
-2. **Binance WebSocket**: live BTCUSDT price shown as a green reference line on the chart (left price scale) and in the header.
-3. **Chart**: YES% is the blue line on the right scale (0–100). Red bands mark the 25–30% dip zone. Binance price is the green line on the left scale.
+2. **Coinbase WebSocket** (public ticker feed): live BTC-USD price shown as a green reference line on the chart (left price scale) and in the header.
+3. **Chart**: YES% is the blue line on the right scale (0–100). Red bands mark the 25–30% dip zone. Coinbase price is the green line on the left scale.
 4. **Scalper**: if YES% touches 25–30% within the first 3 minutes of the window, it fires a BUY YES signal. Tracks multiplier vs entry and exit targets at 45–55% (hit) or 20% (stop).
 
 ## Deploy to Netlify
