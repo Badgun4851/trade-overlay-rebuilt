@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0e11" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Kalshi 15m scalping overlay — orderbook, yes/no %, multiplier, dip alerts" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <title>Kalshi Scalp Overlay</title>
+  <link rel="stylesheet" href="css/styles.css?v=3" />
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script type="module" src="js/kalshi.js?v=3"></script>
+  <script type="module" src="js/scalper.js?v=3"></script>
+  <script type="module" src="js/app.js?v=3"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- Tab navigation -->
+    <nav class="tab-nav">
+      <button class="tab-btn active" data-tab="chart">Chart</button>
+      <button class="tab-btn" data-tab="orderbook">Orderbook</button>
+      <button class="tab-btn" data-tab="scalp">Scalp + Trade</button>
+    </nav>
+
+    <!-- ==================== CHART TAB ==================== -->
+    <div id="tab-chart" class="tab-panel active">
+      <header class="top-bar">
+        <div class="symbol-selector">
+          <button id="symbol-btn" class="symbol-btn">
+            <span id="current-symbol">KXBTC15M</span>
+            <span class="chevron">▾</span>
+          </button>
+          <div id="symbol-dropdown" class="dropdown hidden">
+            <div class="dropdown-item" data-series="KXBTC15M" data-label="KXBTC15M">BTC 15m</div>
+            <div class="dropdown-item" data-series="KXETH15M" data-label="KXETH15M">ETH 15m</div>
+            <div class="dropdown-item" data-series="KXSOL15M" data-label="KXSOL15M">SOL 15m</div>
+          </div>
+        </div>
+
+        <div class="price-info">
+          <div id="kalshi-yes" class="kp yes">YES <span id="yes-pct">—</span>%</div>
+          <div id="kalshi-no" class="kp no">NO <span id="no-pct">—</span>%</div>
+          <div id="binance-price" class="binance">BTC —</div>
+        </div>
+
+        <div class="multipliers">
+          <div class="mult pill yes">YES <span id="yes-mult">—</span>x</div>
+          <div class="mult pill no">NO <span id="no-mult">—</span>x</div>
+        </div>
+
+        <div class="controls">
+          <button id="theme-btn" class="icon-btn" title="Toggle theme">◐</button>
+        </div>
+      </header>
+
+      <div class="timeframes">
+        <button class="tf-btn active" data-interval="15m">15m window</button>
+      </div>
+
+      <!-- Scalp alert banner -->
+      <div id="scalp-banner" class="scalp-banner hidden">
+        <div class="banner-inner">
+          <span id="scalp-icon">⚠</span>
+          <div>
+            <div id="scalp-title" class="banner-title">Dip Detected</div>
+            <div id="scalp-detail" class="banner-detail">YES dropped to 28% — double dip setup</div>
+          </div>
+          <button id="scalp-dismiss" class="banner-dismiss">×</button>
+        </div>
+      </div>
+
+      <div id="chart-container"></div>
+
+      <!-- Window info below chart -->
+      <div class="window-info">
+        <div id="window-timer" class="win-timer">Window: —</div>
+        <div id="window-target" class="win-target">Target: —</div>
+        <div id="window-dip" class="win-dip">Dip: —</div>
+      </div>
+
+      <footer class="status-bar">
+        <span id="connection-status" class="status online">● Live</span>
+        <span id="last-update">—</span>
+      </footer>
+    </div>
+
+    <!-- ==================== ORDERBOOK TAB ==================== -->
+    <div id="tab-orderbook" class="tab-panel">
+      <div class="ob-panel">
+        <div class="ob-header">
+          <h2>Live Orderbook</h2>
+          <div class="ob-actions">
+            <button id="ob-refresh" class="secondary-btn">Refresh</button>
+            <button id="ob-auto" class="secondary-btn active">Auto 5s</button>
+          </div>
+        </div>
+
+        <div class="ob-books">
+          <div class="ob-side ob-bids">
+            <div class="ob-side-label">BUY YES (bids)</div>
+            <div id="ob-yes-bids" class="ob-rows"></div>
+          </div>
+          <div class="ob-side ob-asks">
+            <div class="ob-side-label">SELL YES (asks via NO bids)</div>
+            <div id="ob-yes-asks" class="ob-rows"></div>
+          </div>
+        </div>
+
+        <div class="ob-spread">
+          <div class="ob-spread-item">
+            <span class="label">Best YES Bid</span>
+            <span id="ob-best-yes-bid" class="value">—</span>
+          </div>
+          <div class="ob-spread-item">
+            <span class="label">Best YES Ask</span>
+            <span id="ob-best-yes-ask" class="value">—</span>
+          </div>
+          <div class="ob-spread-item">
+            <span class="label">Mid Price</span>
+            <span id="ob-mid" class="value">—</span>
+          </div>
+          <div class="ob-spread-item">
+            <span class="label">Spread</span>
+            <span id="ob-spread" class="value">—</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== SCALP + TRADE TAB ==================== -->
+    <div id="tab-scalp" class="tab-panel">
+      <div class="scalp-panel">
+        <div class="scalp-header">
+          <h2>Scalp Signals</h2>
+          <p class="scalp-note">Alerts when YES% drops to 25–30% in the first 3 minutes of a 15m window (double dip zone).</p>
+        </div>
+
+        <div class="scalp-controls">
+          <label class="toggle">
+            <input type="checkbox" id="scalp-enabled" checked />
+            <span class="toggle-slider"></span>
+          </label>
+          <span class="toggle-label">Scalp alerts on</span>
+        </div>
+
+        <div class="scalp-thresholds">
+          <div class="thresh">
+            <label>Buy zone (YES %)</label>
+            <div class="thresh-val">25–30%</div>
+          </div>
+          <div class="thresh">
+            <label>Exit target (YES %)</label>
+            <div class="thresh-val">45–55%</div>
+          </div>
+          <div class="thresh">
+            <label>Max hold</label>
+            <div class="thresh-val">5 min</div>
+          </div>
+        </div>
+
+        <!-- Trading panel -->
+        <div class="trade-panel">
+          <div class="trade-header">
+            <h3>Place Order</h3>
+            <div id="trade-status" class="trade-status trade-paper">Mode: PAPER</div>
+          </div>
+
+          <div class="trade-form">
+            <div class="form-group">
+              <label>Trade proxy URL</label>
+              <input type="text" id="proxy-url" placeholder="http://localhost:3333" />
+              <div class="form-note">Local Node proxy that signs with your RSA key. Leave empty for paper only.</div>
+            </div>
+
+            <div class="env-toggle">
+              <label class="toggle">
+                <input type="checkbox" id="live-mode" />
+                <span class="toggle-slider"></span>
+              </label>
+              <span class="toggle-label">LIVE TRADING (real money)</span>
+            </div>
+
+            <label class="toggle" style="margin-left:auto;">
+              <input type="checkbox" id="paper-mode" checked />
+              <span class="toggle-slider"></span>
+            </label>
+            <span class="toggle-label">PAPER (no orders)</span>
+
+            <div class="form-group" style="margin-top:12px;">
+              <label>Amount ($)</label>
+              <input type="text" id="trade-amount" value="10" inputmode="decimal" />
+            </div>
+
+            <button id="place-order-btn" class="primary-btn">Place Order</button>
+          </div>
+
+          <div class="trade-warning">
+            ⚠️ Live trading places REAL orders on Kalshi. You can lose your deposit.
+            Start with $1–$5 per trade. Your RSA private key never leaves this machine.
+          </div>
+        </div>
+
+        <div id="scalp-list" class="scalp-list">
+          <div class="scalp-empty">No scalp signals yet. Keep the chart tab open to collect them.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
