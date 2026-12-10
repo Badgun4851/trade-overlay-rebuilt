@@ -124,8 +124,8 @@ export class Scalper {
     for (const s of signals) {
       if (s.status !== 'active') continue;
 
-      // Calculate multiplier from entry
-      s.multiplier = ((currentYesPct / s.entryPct) * 100).toFixed(2) + '%';
+      // Value multiple vs entry (2.0 = position worth 2× what it cost)
+      s.multiplier = currentYesPct / s.entryPct;
 
       // P&L in cents per contract: if we bought YES at entryPct, now worth currentYesPct
       s.pnlCents = (currentYesPct - s.entryPct).toFixed(1);

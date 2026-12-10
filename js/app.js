@@ -1,5 +1,5 @@
 import { fetchOpenMarkets, fetchOrderbook, placeOrderViaProxy, setTradeProxy } from './kalshi.js?v=4';
-import { scalpEngine } from './scalper.js?v=4';
+import { scalpEngine } from './scalper.js?v=5';
 
 /**
  * Kalshi Scalp Overlay — main application.
@@ -78,9 +78,13 @@ import { scalpEngine } from './scalper.js?v=4';
   let binancePrice = null;
   let chart = null;
   let yesLine = null;
+  let noLine = null;
   let binanceLine = null;
+  let targetLine = null;
   let yesPrices = [];
+  let noPrices = [];
   let binancePrices = [];
+  let targetPrices = [];
   let pollTimer = null;
   let isDark = true;
   let lastRolloverAt = 0;
@@ -130,6 +134,15 @@ import { scalpEngine } from './scalper.js?v=4';
       priceScaleId: 'right',
     });
 
+    // NO % line (right scale, 0-100)
+    noLine = chart.addLineSeries({
+      color: '#f6465d',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'right',
+    });
+
     // Reference price line (left scale, asset price)
     binanceLine = chart.addLineSeries({
       color: '#0ecb81',
@@ -137,6 +150,17 @@ import { scalpEngine } from './scalper.js?v=4';
       priceLineVisible: false,
       lastValueVisible: true,
       priceScaleId: 'left',
+    });
+
+    // Kalshi settlement target (left scale, asset price) — dashed yellow
+    targetLine = chart.addLineSeries({
+      color: '#f0b90b',
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'left',
+      title: 'Target',
     });
 
     // Dip zone bands on YES% scale (right)
@@ -362,6 +386,18 @@ import { scalpEngine } from './scalper.js?v=4';
         const closeSec = Math.floor(windowInfo.closeMs / 1000);
         chart.__dipTop.setData([{ time: startSec, value: 30 }, { time: closeSec, value: 30 }]);
         chart.__dipBot.setData([{ time: startSec, value: 25 }, { time: closeSec, value: 25 }]);
+
+        // Dashed yellow target line at the settlement reference price
+        if (windowInfo.target != null) {
+          targetPrices = [
+            { time: startSec, value: windowInfo.target },
+            { time: closeSec, value: windowInfo.target },
+          ];
+          targetLine.setData(targetPrices);
+        } else {
+          targetPrices = [];
+          targetLine.setData([]);
+        }
       }
 
       await poll();
@@ -396,11 +432,11 @@ import { scalpEngine } from './scalper.js?v=4';
       yesPctEl.className = 'kp yes' + (yesPct != null && yesPct < 35 ? ' alert' : '');
       noPctEl.className = 'kp no' + (noPct != null && noPct < 35 ? ' alert' : '');
 
-      const base = 50;
-      yesMultEl.textContent = yesPct != null ? (yesPct / base).toFixed(2) : '—';
-      noMultEl.textContent = noPct != null ? (noPct / base).toFixed(2) : '—';
+      // Payout multiplier: a contract priced at p cents pays 100 -> 100/p.
+      yesMultEl.textContent = yesPct != null && yesPct > 0 ? '×' + (100 / yesPct).toFixed(2) : '—';
+      noMultEl.textContent = noPct != null && noPct > 0 ? '×' + (100 / noPct).toFixed(2) : '—';
 
-      // YES% chart point (right scale)
+      // YES% / NO% chart points (right scale)
       const nowSec = Math.floor(Date.now() / 1000);
       if (yesPct != null) {
         if (yesPrices.length && yesPrices[yesPrices.length - 1].time === nowSec) {
@@ -410,6 +446,15 @@ import { scalpEngine } from './scalper.js?v=4';
           if (yesPrices.length > MAX_POINTS) yesPrices.shift();
         }
         yesLine.setData(yesPrices);
+      }
+      if (noPct != null) {
+        if (noPrices.length && noPrices[noPrices.length - 1].time === nowSec) {
+          noPrices[noPrices.length - 1].value = noPct;
+        } else {
+          noPrices.push({ time: nowSec, value: noPct });
+          if (noPrices.length > MAX_POINTS) noPrices.shift();
+        }
+        noLine.setData(noPrices);
       }
 
       // Window timer
@@ -501,7 +546,8 @@ import { scalpEngine } from './scalper.js?v=4';
 
     scalpList.innerHTML = sigs.map(s => {
       const cls = s.status === 'hit-target' ? 'hit' : s.status === 'stopped' ? 'stopped' : 'active';
-      const mult = s.multiplier != null ? s.multiplier : '—';
+      const multNum = Number(s.multiplier);
+      const mult = s.multiplier != null && isFinite(multNum) ? '×' + multNum.toFixed(2) : '—';
       const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + '¢' : '—';
       const time = new Date(s.entryTime).toLocaleTimeString();
       return `
@@ -643,7 +689,9 @@ import { scalpEngine } from './scalper.js?v=4';
     document.documentElement.style.setProperty('--hover', isDark ? '#1e2329' : '#eaecef');
     createChart();
     if (yesPrices.length) yesLine.setData(yesPrices);
+    if (noPrices.length) noLine.setData(noPrices);
     if (binancePrices.length) binanceLine.setData(binancePrices);
+    if (targetPrices.length) targetLine.setData(targetPrices);
     applyZoom(currentZoom);
     renderOrderbook(orderbook);
   });
@@ -722,7 +770,9 @@ import { scalpEngine } from './scalper.js?v=4';
     currentSeries = item.dataset.series;
     currentSymbolEl.textContent = item.dataset.label || currentSeries;
     yesPrices = [];
+    noPrices = [];
     binancePrices = [];
+    targetPrices = [];
     const cfg = SERIES_MAP[currentSeries];
     if (cfg) startRefFeeds(cfg.product);
     symbolDropdown.classList.add('hidden');
