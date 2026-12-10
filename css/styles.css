@@ -292,7 +292,12 @@ html, body {
   border-top: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-secondary);
+  flex-wrap: wrap;
+  gap: 2px 10px;
 }
+
+.win-target.up { color: #0ecb81; }
+.win-target.down { color: #f6465d; }
 
 .win-timer, .win-target, .win-dip {
   white-space: nowrap;
