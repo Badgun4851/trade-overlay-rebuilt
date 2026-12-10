@@ -221,7 +221,8 @@ import { scalpEngine } from './scalper.js?v=5';
     const bidVol = (ob.yesBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
     const askVol = (ob.noBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
     const total = bidVol + askVol;
-    if (!(total > 0)) { el.classList.add('hidden'); return; }
+    // Only predict on a two-sided book; one-sided books produce fake 95% reads
+    if (ob.yesPct() == null || !(bidVol > 0) || !(askVol > 0)) { el.classList.add('hidden'); return; }
 
     const imbalance = (bidVol - askVol) / total;
     const raw = Math.max(0.05, Math.min(0.95, 0.5 + 0.45 * imbalance));
