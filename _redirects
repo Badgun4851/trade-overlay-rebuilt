@@ -1,0 +1,2 @@
+# Kalshi market-data relay (avoids the browser CORS block)
+/api/kalshi/*  /.netlify/functions/kalshi/:splat  200
