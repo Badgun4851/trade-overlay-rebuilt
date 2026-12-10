@@ -163,27 +163,14 @@ html, body {
   color: var(--text);
 }
 
-/* Multipliers row */
-.multipliers {
-  display: flex;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.mult {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 4px;
+/* Multiplier shown next to the percentage */
+.mult-val {
   font-size: 12px;
   font-weight: 600;
-  border: 1px solid var(--border);
-  background: var(--bg-secondary);
+  opacity: 0.85;
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
 }
-
-.mult.yes { color: var(--blue); border-color: rgba(0,191,255,0.3); }
-.mult.no { color: var(--red); border-color: rgba(246,70,93,0.3); }
 
 /* Timeframes */
 .timeframes {
