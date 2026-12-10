@@ -81,8 +81,8 @@ import { scalpEngine } from './scalper.js';
   let yesPrices = [];
   let binancePrices = [];
   let pollTimer = null;
-  let binanceWs = null;
   let isDark = true;
+  let lastRolloverAt = 0;
 
   // Trading state
   let tradeProxyUrl = '';
@@ -173,65 +173,169 @@ import { scalpEngine } from './scalper.js';
     });
   }
 
-  // ========== Reference price WebSocket (Coinbase) ==========
-  // Binance blocks this region (HTTP 451) for both REST and WS, so the live
-  // reference price comes from Coinbase's public ticker feed instead.
-  function startRefPriceWS(productId) {
-    if (binanceWs) {
-      try { binanceWs.close(); } catch (_) {}
-      binanceWs = null;
+  // ========== Reference price feeds (BRTI proxy) ==========
+  // Kalshi's 15m crypto markets settle on CF Benchmarks' Real Time Index
+  // (BRTI for BTC, ETHUSDRTI, SOLUSDRTI): the simple average of the 60
+  // one-second prints before the close. The licensed real-time index has no
+  // public feed, but it is built from a basket of major exchanges — so we
+  // average Coinbase + Kraken + Bitstamp and keep a rolling 60-second average
+  // that mirrors the settlement calculation.
+  const REF_FEEDS = {
+    'BTC-USD': { label: 'BTC', coinbase: 'BTC-USD', kraken: 'XBT/USD', bitstamp: 'btcusd' },
+    'ETH-USD': { label: 'ETH', coinbase: 'ETH-USD', kraken: 'ETH/USD', bitstamp: 'ethusd' },
+    'SOL-USD': { label: 'SOL', coinbase: 'SOL-USD', kraken: 'SOL/USD', bitstamp: 'solusd' },
+  };
+
+  let refSources = {};
+  let refSamples = [];
+  let refSockets = [];
+  let refGeneration = 0;
+  let lastRefRender = 0;
+
+  function closeRefFeeds() {
+    refGeneration++;
+    refSockets.forEach(ws => { try { ws.close(); } catch (_) {} });
+    refSockets = [];
+    refSources = {};
+    refSamples = [];
+  }
+
+  function refComposite() {
+    const now = Date.now();
+    const live = Object.values(refSources)
+      .filter(s => s && now - s.at < 90000)
+      .map(s => s.price);
+    if (!live.length) return null;
+    return live.reduce((a, b) => a + b, 0) / live.length;
+  }
+
+  function refAverage60() {
+    const cutoff = Date.now() - 60000;
+    refSamples = refSamples.filter(s => s.at >= cutoff);
+    if (!refSamples.length) return null;
+    return refSamples.reduce((a, s) => a + s.price, 0) / refSamples.length;
+  }
+
+  function onRefPrice(source, price) {
+    if (!isFinite(price)) return;
+    refSources[source] = { price, at: Date.now() };
+
+    // Throttle UI updates; feeds can print dozens of trades per second
+    const nowMs = Date.now();
+    if (nowMs - lastRefRender < 250) return;
+    lastRefRender = nowMs;
+
+    const composite = refComposite();
+    if (composite == null) return;
+
+    binancePrice = composite;
+    binancePriceEl.textContent = composite.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+
+    refSamples.push({ at: nowMs, price: composite });
+
+    const nowSec = Math.floor(nowMs / 1000);
+    if (binancePrices.length && binancePrices[binancePrices.length - 1].time === nowSec) {
+      binancePrices[binancePrices.length - 1].value = composite;
+    } else {
+      binancePrices.push({ time: nowSec, value: composite });
+      if (binancePrices.length > 200) binancePrices.shift();
     }
+    binanceLine.setData(binancePrices);
 
-    if (!productId) return;
+    renderTargetLine();
+  }
 
-    const url = 'wss://ws-feed.exchange.coinbase.com';
+  function openRefSocket(url, subscribe, pick, source) {
+    const gen = refGeneration;
+    let attempt = 0;
 
-    try {
-      binanceWs = new WebSocket(url);
+    const connect = () => {
+      if (gen !== refGeneration) return;
+      let ws;
+      try { ws = new WebSocket(url); } catch (_) { return; }
+      refSockets.push(ws);
 
-      binanceWs.onopen = () => {
-        setStatus(true, 'Live');
+      ws.onopen = () => {
+        attempt = 0;
+        try { ws.send(subscribe()); } catch (_) {}
+      };
+
+      ws.onmessage = (event) => {
         try {
-          binanceWs.send(JSON.stringify({
-            type: 'subscribe',
-            product_ids: [productId],
-            channels: ['ticker'],
-          }));
+          const p = pick(JSON.parse(event.data));
+          if (p != null) onRefPrice(source, parseFloat(p));
         } catch (_) {}
       };
 
-      binanceWs.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data);
-          if (msg.type !== 'ticker' || !msg.price) return;
-          const p = parseFloat(msg.price);
-          if (isFinite(p)) {
-            binancePrice = p;
-            binancePriceEl.textContent = p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      ws.onerror = () => { try { ws.close(); } catch (_) {} };
 
-            const nowSec = Math.floor(Date.now() / 1000);
-            if (binancePrices.length && binancePrices[binancePrices.length - 1].time === nowSec) {
-              binancePrices[binancePrices.length - 1].value = p;
-            } else {
-              binancePrices.push({ time: nowSec, value: p });
-              if (binancePrices.length > 200) binancePrices.shift();
-            }
-            binanceLine.setData(binancePrices);
-          }
-        } catch (_) {}
+      ws.onclose = () => {
+        refSockets = refSockets.filter(x => x !== ws);
+        if (gen !== refGeneration) return;
+        attempt += 1;
+        setTimeout(connect, Math.min(15000, 1500 * attempt));
       };
+    };
 
-      binanceWs.onclose = () => {
-        setStatus(true, 'Kalshi only');
-      };
+    connect();
+  }
 
-      binanceWs.onerror = () => {
-        try { binanceWs.close(); } catch (_) {}
-        binanceWs = null;
-      };
-    } catch (_) {
-      binanceWs = null;
+  function startRefFeeds(productId) {
+    closeRefFeeds();
+    binancePrice = null;
+    binancePrices = [];
+
+    const cfg = REF_FEEDS[productId];
+    binancePriceEl.textContent = (cfg ? cfg.label : 'REF') + ' —';
+    if (!cfg) return;
+
+    // Coinbase Exchange (public ticker)
+    openRefSocket(
+      'wss://ws-feed.exchange.coinbase.com',
+      () => JSON.stringify({ type: 'subscribe', product_ids: [cfg.coinbase], channels: ['ticker'] }),
+      (m) => (m.type === 'ticker' && m.product_id === cfg.coinbase ? m.price : null),
+      'coinbase'
+    );
+
+    // Bitstamp
+    const bsChannel = 'live_trades_' + cfg.bitstamp;
+    openRefSocket(
+      'wss://ws.bitstamp.net',
+      () => JSON.stringify({ event: 'bts:subscribe', data: { channel: bsChannel } }),
+      (m) => (m.event === 'trade' && m.channel === bsChannel && m.data ? m.data.price : null),
+      'bitstamp'
+    );
+
+    // Kraken
+    openRefSocket(
+      'wss://ws.kraken.com',
+      () => JSON.stringify({ event: 'subscribe', pair: [cfg.kraken], subscription: { name: 'ticker' } }),
+      (m) => (Array.isArray(m) && m[2] === 'ticker' && m[3] === cfg.kraken && m[1] ? m[1].c[0] : null),
+      'kraken'
+    );
+  }
+
+  function renderTargetLine() {
+    if (!windowInfo || windowInfo.target == null) {
+      windowTargetEl.textContent = 'Target: —';
+      windowTargetEl.className = 'win-target';
+      return;
     }
+
+    let text = `Target: $${windowInfo.target.toLocaleString()}`;
+    const avg = refAverage60();
+    if (avg != null) {
+      const diff = avg - windowInfo.target;
+      const sign = diff >= 0 ? '+' : '−';
+      text += ` · 60s ${sign}$${Math.abs(diff).toFixed(2)}`;
+      windowTargetEl.className = 'win-target ' + (diff >= 0 ? 'up' : 'down');
+    } else {
+      windowTargetEl.className = 'win-target';
+    }
+    windowTargetEl.textContent = text;
   }
 
   // ========== Kalshi data ==========
@@ -247,7 +351,7 @@ import { scalpEngine } from './scalper.js';
       windowInfo = w;
       currentSymbolEl.textContent = w.ticker;
 
-      windowTargetEl.textContent = w.target != null ? `Target: $${w.target.toLocaleString()}` : 'Target: —';
+      renderTargetLine();
 
       // Dip bands on YES% scale (25 and 30)
       if (chart) {
@@ -266,6 +370,16 @@ import { scalpEngine } from './scalper.js';
 
   async function poll() {
     if (!currentTicker) return;
+
+    // Roll into the next 15m window once the current one closes
+    if (windowInfo && Date.now() > windowInfo.closeMs) {
+      const nowMs = Date.now();
+      if (nowMs - lastRolloverAt > 5000) {
+        lastRolloverAt = nowMs;
+        await loadMarketWindow();
+      }
+      return;
+    }
 
     try {
       const ob = await fetchOrderbook(currentTicker);
@@ -598,7 +712,7 @@ import { scalpEngine } from './scalper.js';
     yesPrices = [];
     binancePrices = [];
     const cfg = SERIES_MAP[currentSeries];
-    if (cfg) startRefPriceWS(cfg.product);
+    if (cfg) startRefFeeds(cfg.product);
     symbolDropdown.classList.add('hidden');
     loadMarketWindow();
   });
@@ -611,7 +725,7 @@ import { scalpEngine } from './scalper.js';
   // ========== Init ==========
   createChart();
   const cfg = SERIES_MAP[currentSeries];
-  if (cfg) startRefPriceWS(cfg.product);
+  if (cfg) startRefFeeds(cfg.product);
   loadMarketWindow();
   startPolling();
   renderScalpList();
