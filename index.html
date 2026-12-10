@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=4" />
+  <link rel="stylesheet" href="css/styles.css?v=5" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=6"></script>
+  <script type="module" src="js/app.js?v=7"></script>
 </head>
 <body>
   <div id="app">
@@ -50,6 +50,16 @@
         </div>
 
         <div class="controls">
+          <div class="zoom-selector">
+            <button id="zoom-btn" class="icon-btn" title="Chart zoom">⤢</button>
+            <div id="zoom-dropdown" class="dropdown hidden">
+              <div class="dropdown-item" data-zoom="fit">Fit all</div>
+              <div class="dropdown-item" data-zoom="60">Last 1m</div>
+              <div class="dropdown-item" data-zoom="300">Last 5m</div>
+              <div class="dropdown-item" data-zoom="900">Last 15m</div>
+              <div class="dropdown-item" data-zoom="3600">Last 1h</div>
+            </div>
+          </div>
           <button id="theme-btn" class="icon-btn" title="Toggle theme">◐</button>
         </div>
       </header>
