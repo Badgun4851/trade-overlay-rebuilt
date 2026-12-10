@@ -55,7 +55,7 @@ exports.handler = async (event) => {
         headers: {
           ...CORS,
           'Content-Type': res.headers.get('content-type') || 'application/json',
-          'Cache-Control': 'public, max-age=2'
+          'Cache-Control': 'no-store'
         },
         body
       };
