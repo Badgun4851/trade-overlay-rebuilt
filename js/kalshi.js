@@ -8,7 +8,7 @@
  */
 
 // Kalshi rejects browser requests (CORS), so all reads go through the
-// Netlify Function relay defined in netlify/functions/kalshi.js
+// edge relay defined in functions/api/kalshi/[[path]].js
 const KALSHI_BASES = ['/api/kalshi'];
 
 let goodBase = KALSHI_BASES[0];
