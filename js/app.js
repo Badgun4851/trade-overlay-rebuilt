@@ -526,6 +526,7 @@ import { scalpEngine } from './scalper.js';
     createChart();
     if (yesPrices.length) yesLine.setData(yesPrices);
     if (binancePrices.length) binanceLine.setData(binancePrices);
+    applyZoom(currentZoom);
     renderOrderbook(orderbook);
   });
 
@@ -552,6 +553,42 @@ import { scalpEngine } from './scalper.js';
     pollTimer = setInterval(poll, POLL_MS);
   }
 
+  // ========== Chart zoom (single button + dropdown) ==========
+  const zoomBtn = document.getElementById('zoom-btn');
+  const zoomDropdown = document.getElementById('zoom-dropdown');
+  let currentZoom = 'fit';
+
+  zoomBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    zoomDropdown.classList.toggle('hidden');
+  });
+
+  zoomDropdown.addEventListener('click', (e) => {
+    const item = e.target.closest('.dropdown-item');
+    if (!item) return;
+    e.stopPropagation();
+    applyZoom(item.dataset.zoom);
+    zoomDropdown.classList.add('hidden');
+  });
+
+  function applyZoom(range) {
+    if (!chart) return;
+    currentZoom = range;
+    const ts = chart.timeScale();
+    if (range === 'fit') {
+      ts.fitContent();
+      return;
+    }
+    const seconds = parseInt(range, 10);
+    if (!isFinite(seconds)) { ts.fitContent(); return; }
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      ts.setVisibleRange({ from: now - seconds, to: now + 5 });
+    } catch (_) {
+      ts.fitContent();
+    }
+  }
+
   // ========== Symbol switch ==========
   symbolDropdown.addEventListener('click', (e) => {
     const item = e.target.closest('.dropdown-item');
@@ -568,6 +605,7 @@ import { scalpEngine } from './scalper.js';
 
   document.addEventListener('click', () => {
     symbolDropdown.classList.add('hidden');
+    zoomDropdown.classList.add('hidden');
   });
 
   // ========== Init ==========
