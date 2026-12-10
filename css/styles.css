@@ -310,6 +310,45 @@ html, body {
   color: var(--text-secondary);
 }
 
+/* Donate bar */
+.donate-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.donate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: #ffc439;
+  border: 1px solid #e8b02e;
+  color: #0b0e11;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.donate-btn:hover {
+  background: #f5bb2b;
+}
+
+.donate-heart {
+  font-size: 14px;
+}
+
+.donate-note {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 .status {
   display: flex;
   align-items: center;
@@ -323,6 +362,7 @@ html, body {
 body.fullscreen .top-bar,
 body.fullscreen .timeframes,
 body.fullscreen .status-bar,
+body.fullscreen .donate-bar,
 body.fullscreen .window-info {
   display: none;
 }
