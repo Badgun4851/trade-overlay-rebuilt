@@ -52,6 +52,7 @@ import { scalpEngine } from './scalper.js?v=5';
   const predStatsEl = document.getElementById('pred-stats');
   const predWrongBtn = document.getElementById('pred-wrong');
   const predLogEl = document.getElementById('pred-log');
+  const pairGapEl = document.getElementById('pair-gap');
 
   // Orderbook tab DOM
   const obYesBids = document.getElementById('ob-yes-bids');
@@ -94,6 +95,7 @@ import { scalpEngine } from './scalper.js?v=5';
   let predUp = null;   // smoothed probability of an upward move (0..1)
   let predSide = 0;    // +1 showing "spike", -1 showing "drop" (hysteresis)
   let lastMissUntil = 0;
+  let pairState = 'none'; // none | watch | collide | split
 
   // ========== Prediction journal + self-correction ==========
   // Every call is snapshot at most every 5s and scored against the reference
@@ -338,6 +340,7 @@ import { scalpEngine } from './scalper.js?v=5';
       if (entries.length === 0 || !entries[0].contentRect) return;
       chart.applyOptions({ width: entries[0].contentRect.width, height: entries[0].contentRect.height });
       renderPrediction(orderbook);
+      renderPairAlert(orderbook);
     });
     ro.observe(chartContainer);
 
@@ -354,6 +357,70 @@ import { scalpEngine } from './scalper.js?v=5';
       pred.textContent = '💡 —';
       chartContainer.appendChild(pred);
     }
+
+    // In-chart YES/NO convergence / divergence alert
+    if (!document.getElementById('pair-alert')) {
+      const pair = document.createElement('div');
+      pair.id = 'pair-alert';
+      pair.className = 'pair-alert hidden';
+      chartContainer.appendChild(pair);
+    }
+  }
+
+  // ========== YES/NO pair alert (converge / diverge) ==========
+  // The two lines mirror around 50. A shrinking gap means the market is
+  // deciding toward a coin flip; a widening gap (one line 50% larger than the
+  // other = YES 60 / NO 40) means conviction is building.
+  function renderPairAlert(ob) {
+    const el = document.getElementById('pair-alert');
+    if (!el || !chart || !ob) return;
+
+    const yp = ob.yesPct();
+    const np = ob.noPct();
+    if (yp == null || np == null) {
+      el.classList.add('hidden');
+      if (pairGapEl) { pairGapEl.textContent = 'Gap: —'; pairGapEl.className = 'win-gap'; }
+      return;
+    }
+
+    const hi = Math.max(yp, np);
+    const lo = Math.min(yp, np);
+    const gap = hi - lo;
+    const ratio = lo > 0 ? hi / lo : Infinity;
+
+    // Thresholds with hysteresis: collide at 46/54 (gap 8), split at 60/40 (1.5x)
+    if (gap <= 8) pairState = 'collide';
+    else if (pairState === 'collide' && gap < 12) pairState = 'collide';
+    else if (ratio >= 1.5) pairState = 'split';
+    else if (pairState === 'split' && ratio > 1.42) pairState = 'split';
+    else if (ratio >= 1.3) pairState = 'watch';
+    else pairState = 'none';
+
+    if (pairGapEl) {
+      pairGapEl.textContent = `Gap: ${gap.toFixed(1)} pts · ${isFinite(ratio) ? ratio.toFixed(2) : '∞'}×`;
+      pairGapEl.className = 'win-gap ' + (pairState === 'collide' ? 'near' : pairState === 'split' ? 'wide' : '');
+      pairGapEl.title = 'YES/NO distance. "Near cross" = gap ≤ 8 pts; "wide" = one side is ≥ 1.5× the other (60/40).';
+    }
+
+    if (pairState === 'none') { el.classList.add('hidden'); return; }
+
+    el.textContent = pairState === 'collide'
+      ? `⚡ ${Math.round(hi)}/${Math.round(lo)} · near cross`
+      : `${pairState === 'split' ? '↔' : '→'} ${Math.round(hi)}/${Math.round(lo)} · ${ratio.toFixed(2)}×`;
+    el.className = 'pair-alert ' + pairState;
+
+    const ly = yesLine.priceToCoordinate(yp);
+    const ny = noLine.priceToCoordinate(np);
+    if (ly == null || ny == null) { el.classList.add('hidden'); return; }
+
+    const last = yesPrices[yesPrices.length - 1];
+    let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
+    if (x == null) x = chartContainer.clientWidth - 80;
+    x = Math.max(90, Math.min(chartContainer.clientWidth - 4, x - 8));
+
+    el.style.left = Math.round(x) + 'px';
+    el.style.top = Math.round((ly + ny) / 2) + 'px';
+    el.classList.remove('hidden');
   }
 
   // ========== Order-book prediction (spike / drop odds) ==========
@@ -412,6 +479,7 @@ import { scalpEngine } from './scalper.js?v=5';
     if (!last || now - last.t >= 5000) {
       predModel.pending.push({ t: now, series: currentSeries, pUp: predUp, ref: binancePrice });
       if (predModel.pending.length > 24) predModel.pending.shift();
+      savePredModel();
     }
     scorePredictions();
   }
@@ -692,6 +760,7 @@ import { scalpEngine } from './scalper.js?v=5';
 
       renderOrderbook(ob);
       renderPrediction(ob);
+      renderPairAlert(ob);
       predTick();
 
       if (windowInfo) {
@@ -977,10 +1046,11 @@ import { scalpEngine } from './scalper.js?v=5';
     if (range === 'fit') {
       ts.fitContent();
       renderPrediction(orderbook);
+      renderPairAlert(orderbook);
       return;
     }
     const seconds = parseInt(range, 10);
-    if (!isFinite(seconds)) { ts.fitContent(); renderPrediction(orderbook); return; }
+    if (!isFinite(seconds)) { ts.fitContent(); renderPrediction(orderbook); renderPairAlert(orderbook); return; }
     const now = Math.floor(Date.now() / 1000);
     try {
       ts.setVisibleRange({ from: now - seconds, to: now + 5 });
@@ -988,6 +1058,7 @@ import { scalpEngine } from './scalper.js?v=5';
       ts.fitContent();
     }
     renderPrediction(orderbook);
+    renderPairAlert(orderbook);
   }
 
   // ========== Symbol switch ==========
@@ -1001,6 +1072,7 @@ import { scalpEngine } from './scalper.js?v=5';
     binancePrices = [];
     targetPrices = [];
     predModel.pending = [];
+    pairState = 'none';
     const cfg = SERIES_MAP[currentSeries];
     if (cfg) startRefFeeds(cfg.product);
     symbolDropdown.classList.add('hidden');
