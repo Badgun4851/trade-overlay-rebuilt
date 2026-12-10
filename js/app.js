@@ -189,6 +189,7 @@ import { scalpEngine } from './scalper.js?v=5';
     const ro = new ResizeObserver(entries => {
       if (entries.length === 0 || !entries[0].contentRect) return;
       chart.applyOptions({ width: entries[0].contentRect.width, height: entries[0].contentRect.height });
+      renderPrediction(orderbook);
     });
     ro.observe(chartContainer);
 
@@ -196,6 +197,53 @@ import { scalpEngine } from './scalper.js?v=5';
       width: chartContainer.clientWidth,
       height: chartContainer.clientHeight,
     });
+
+    // In-chart prediction badge (anchored to the reference-price line)
+    if (!document.getElementById('pred-bulb')) {
+      const pred = document.createElement('div');
+      pred.id = 'pred-bulb';
+      pred.className = 'pred-bulb hidden';
+      pred.textContent = '💡 —';
+      chartContainer.appendChild(pred);
+    }
+  }
+
+  // ========== Order-book prediction (spike / drop odds) ==========
+  // Heuristic read of order flow: YES bids = buying pressure, NO bids are the
+  // liquidity available to buy YES (i.e. YES asks) = selling pressure. The
+  // top-5 imbalance maps to a 5-95% directional probability.
+  function renderPrediction(ob) {
+    const el = document.getElementById('pred-bulb');
+    if (!el || !chart || !ob || binancePrice == null) return;
+
+    const bidVol = (ob.yesBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
+    const askVol = (ob.noBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
+    const total = bidVol + askVol;
+    if (!(total > 0)) { el.classList.add('hidden'); return; }
+
+    const imbalance = (bidVol - askVol) / total;
+    const pUp = Math.max(5, Math.min(95, 50 + 45 * imbalance));
+    const up = pUp >= 50;
+    const pct = Math.round(up ? pUp : 100 - pUp);
+
+    el.textContent = `💡 ${pct}% ${up ? 'spike' : 'drop'}`;
+    el.className = 'pred-bulb ' + (up ? 'up' : 'down');
+
+    const yesPct = ob.yesPct();
+    if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
+    el.title = `Order book top 5 levels: ${Math.round(bidVol)} YES bids vs ${Math.round(askVol)} YES asks — ${Math.round(imbalance * 100)}% imbalance`;
+
+    const y = binanceLine.priceToCoordinate(binancePrice);
+    if (y == null) { el.classList.add('hidden'); return; }
+
+    const last = binancePrices[binancePrices.length - 1];
+    let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
+    if (x == null) x = chartContainer.clientWidth - 80;
+    x = Math.max(70, Math.min(chartContainer.clientWidth - 4, x - 6));
+
+    el.style.left = Math.round(x) + 'px';
+    el.style.top = Math.round(y) + 'px';
+    el.classList.remove('hidden');
   }
 
   // ========== Reference price feeds (BRTI proxy) ==========
@@ -271,6 +319,7 @@ import { scalpEngine } from './scalper.js?v=5';
     binanceLine.setData(binancePrices);
 
     renderTargetLine();
+    renderPrediction(orderbook);
   }
 
   function openRefSocket(url, subscribe, pick, source) {
@@ -470,6 +519,7 @@ import { scalpEngine } from './scalper.js?v=5';
       }
 
       renderOrderbook(ob);
+      renderPrediction(ob);
 
       if (windowInfo) {
         const signal = scalpEngine.tick(ob, windowInfo);
@@ -751,16 +801,18 @@ import { scalpEngine } from './scalper.js?v=5';
     const ts = chart.timeScale();
     if (range === 'fit') {
       ts.fitContent();
+      renderPrediction(orderbook);
       return;
     }
     const seconds = parseInt(range, 10);
-    if (!isFinite(seconds)) { ts.fitContent(); return; }
+    if (!isFinite(seconds)) { ts.fitContent(); renderPrediction(orderbook); return; }
     const now = Math.floor(Date.now() / 1000);
     try {
       ts.setVisibleRange({ from: now - seconds, to: now + 5 });
     } catch (_) {
       ts.fitContent();
     }
+    renderPrediction(orderbook);
   }
 
   // ========== Symbol switch ==========
