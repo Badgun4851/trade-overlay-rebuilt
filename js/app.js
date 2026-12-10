@@ -88,6 +88,8 @@ import { scalpEngine } from './scalper.js?v=5';
   let pollTimer = null;
   let isDark = true;
   let lastRolloverAt = 0;
+  let predUp = null;   // smoothed probability of an upward move (0..1)
+  let predSide = 0;    // +1 showing "spike", -1 showing "drop" (hysteresis)
 
   // Trading state
   let tradeProxyUrl = '';
@@ -222,9 +224,16 @@ import { scalpEngine } from './scalper.js?v=5';
     if (!(total > 0)) { el.classList.add('hidden'); return; }
 
     const imbalance = (bidVol - askVol) / total;
-    const pUp = Math.max(5, Math.min(95, 50 + 45 * imbalance));
-    const up = pUp >= 50;
-    const pct = Math.round(up ? pUp : 100 - pUp);
+    const raw = Math.max(0.05, Math.min(0.95, 0.5 + 0.45 * imbalance));
+    predUp = predUp == null ? raw : predUp + 0.3 * (raw - predUp);
+
+    // Keep the previous direction until the smoothed odds clearly flip
+    if (predSide === 0) predSide = predUp >= 0.5 ? 1 : -1;
+    else if (predSide > 0 && predUp < 0.47) predSide = -1;
+    else if (predSide < 0 && predUp > 0.53) predSide = 1;
+
+    const up = predSide > 0;
+    const pct = Math.round((up ? predUp : 1 - predUp) * 100);
 
     el.textContent = `💡 ${pct}% ${up ? 'spike' : 'drop'}`;
     el.className = 'pred-bulb ' + (up ? 'up' : 'down');
@@ -425,6 +434,8 @@ import { scalpEngine } from './scalper.js?v=5';
       const w = wins[0];
       currentTicker = w.ticker;
       windowInfo = w;
+      predUp = null;
+      predSide = 0;
       currentSymbolEl.textContent = w.ticker;
 
       renderTargetLine();
