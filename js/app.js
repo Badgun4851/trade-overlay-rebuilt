@@ -344,7 +344,9 @@ import { scalpEngine } from './scalper.js?v=4';
     try {
       const wins = await fetchOpenMarkets(currentSeries, 20);
       if (wins.length === 0) {
-        setStatus(false, 'No open market');
+        // Kalshi briefly has no open market between windows; retry instead of stalling
+        setStatus(false, 'Waiting for market');
+        setTimeout(loadMarketWindow, 5000);
         return;
       }
       const w = wins[0];
