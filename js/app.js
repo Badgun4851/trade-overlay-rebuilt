@@ -1,5 +1,5 @@
-import { fetchOpenMarkets, fetchOrderbook, placeOrderViaProxy, setTradeProxy } from './kalshi.js';
-import { scalpEngine } from './scalper.js';
+import { fetchOpenMarkets, fetchOrderbook, placeOrderViaProxy, setTradeProxy } from './kalshi.js?v=4';
+import { scalpEngine } from './scalper.js?v=4';
 
 /**
  * Kalshi Scalp Overlay — main application.
@@ -17,9 +17,10 @@ import { scalpEngine } from './scalper.js';
   'use strict';
 
   // ========== Config ==========
-  const POLL_MS = 4000; // poll Kalshi every 4 seconds (market data is public)
+  const POLL_MS = 1000;      // Kalshi orderbook poll (live chart); skipped when the tab is hidden
+  const MAX_POINTS = 1800;   // chart history: 30 min at one point/second
 
-  // Series -> reference price product mapping (Coinbase)
+  // Series -> reference price product mapping (Coinbase/Kraken/Bitstamp)
   const SERIES_MAP = {
     KXBTC15M: { product: 'BTC-USD', label: 'BTC 15m' },
     KXETH15M: { product: 'ETH-USD', label: 'ETH 15m' },
@@ -241,7 +242,7 @@ import { scalpEngine } from './scalper.js';
       binancePrices[binancePrices.length - 1].value = composite;
     } else {
       binancePrices.push({ time: nowSec, value: composite });
-      if (binancePrices.length > 200) binancePrices.shift();
+      if (binancePrices.length > MAX_POINTS) binancePrices.shift();
     }
     binanceLine.setData(binancePrices);
 
@@ -404,7 +405,7 @@ import { scalpEngine } from './scalper.js';
           yesPrices[yesPrices.length - 1].value = yesPct;
         } else {
           yesPrices.push({ time: nowSec, value: yesPct });
-          if (yesPrices.length > 200) yesPrices.shift();
+          if (yesPrices.length > MAX_POINTS) yesPrices.shift();
         }
         yesLine.setData(yesPrices);
       }
@@ -416,7 +417,8 @@ import { scalpEngine } from './scalper.js';
         const secs = Math.floor((remaining % 60000) / 1000);
         windowTimerEl.textContent = `Window: ${mins}m ${secs}s left`;
 
-        const low = yesPrices.length ? Math.min(...yesPrices.map(p => p.value)).toFixed(1) : '—';
+        const inWindow = yesPrices.filter(p => p.time * 1000 >= windowInfo.startMs);
+        const low = inWindow.length ? Math.min(...inWindow.map(p => p.value)).toFixed(1) : '—';
         windowDipEl.textContent = `Dip: ${low}%`;
       }
 
@@ -662,10 +664,18 @@ import { scalpEngine } from './scalper.js';
   });
 
   function startPolling() {
-    if (pollTimer) clearInterval(pollTimer);
-    poll();
-    pollTimer = setInterval(poll, POLL_MS);
+    if (pollTimer) clearTimeout(pollTimer);
+    const loop = async () => {
+      // Don't spend requests or function invocations on a hidden tab
+      if (document.visibilityState === 'visible') await poll();
+      pollTimer = setTimeout(loop, POLL_MS);
+    };
+    loop();
   }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') poll();
+  });
 
   // ========== Chart zoom (single button + dropdown) ==========
   const zoomBtn = document.getElementById('zoom-btn');

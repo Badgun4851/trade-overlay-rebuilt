@@ -26,7 +26,7 @@ async function kalshiGet(path) {
   const bases = [goodBase, ...KALSHI_BASES.filter(b => b !== goodBase)];
   for (const base of bases) {
     try {
-      const res = await fetch(base + path, { headers: { Accept: 'application/json' } });
+      const res = await fetch(base + path, { headers: { Accept: 'application/json' }, cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       goodBase = base;
