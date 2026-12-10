@@ -5,10 +5,10 @@ import { scalpEngine } from './scalper.js';
  * Kalshi Scalp Overlay — main application.
  *
  * Kalshi = main scalping signal (YES% line chart, dip alerts, orderbook)
- * Binance  = live reference price (WebSocket, shown alongside on chart)
+ * Coinbase = live reference price (WebSocket, shown alongside on chart)
  *
  * Tabs:
- *   Chart    — YES% line chart + Binance price reference + scalp dip alerts
+ *   Chart    — YES% line chart + Coinbase price reference + scalp dip alerts
  *   Orderbook — live YES/NO bid/ask ladder from Kalshi
  *   Scalp    — signal log with multipliers, P&L tracking, and order placement
  */
@@ -19,11 +19,11 @@ import { scalpEngine } from './scalper.js';
   // ========== Config ==========
   const POLL_MS = 4000; // poll Kalshi every 4 seconds (market data is public)
 
-  // Series -> Binance WS mapping
+  // Series -> reference price product mapping (Coinbase)
   const SERIES_MAP = {
-    KXBTC15M: { binance: 'btcusdt@trade', label: 'BTC 15m' },
-    KXETH15M: { binance: 'ethusdt@trade', label: 'ETH 15m' },
-    KXSOL15M: { binance: 'solusdt@trade', label: 'SOL 15m' },
+    KXBTC15M: { product: 'BTC-USD', label: 'BTC 15m' },
+    KXETH15M: { product: 'ETH-USD', label: 'ETH 15m' },
+    KXSOL15M: { product: 'SOL-USD', label: 'SOL 15m' },
   };
 
   // ========== DOM ==========
@@ -129,7 +129,7 @@ import { scalpEngine } from './scalper.js';
       priceScaleId: 'right',
     });
 
-    // Binance price line (left scale, asset price)
+    // Reference price line (left scale, asset price)
     binanceLine = chart.addLineSeries({
       color: '#0ecb81',
       lineWidth: 1,
@@ -173,26 +173,38 @@ import { scalpEngine } from './scalper.js';
     });
   }
 
-  // ========== Binance WebSocket ==========
-  function startBinanceWS(binanceStream) {
+  // ========== Reference price WebSocket (Coinbase) ==========
+  // Binance blocks this region (HTTP 451) for both REST and WS, so the live
+  // reference price comes from Coinbase's public ticker feed instead.
+  function startRefPriceWS(productId) {
     if (binanceWs) {
       try { binanceWs.close(); } catch (_) {}
       binanceWs = null;
     }
 
-    const url = `wss://stream.binance.com:9443/ws/${binanceStream}`;
+    if (!productId) return;
+
+    const url = 'wss://ws-feed.exchange.coinbase.com';
 
     try {
       binanceWs = new WebSocket(url);
 
       binanceWs.onopen = () => {
         setStatus(true, 'Live');
+        try {
+          binanceWs.send(JSON.stringify({
+            type: 'subscribe',
+            product_ids: [productId],
+            channels: ['ticker'],
+          }));
+        } catch (_) {}
       };
 
       binanceWs.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
-          const p = parseFloat(msg.p);
+          if (msg.type !== 'ticker' || !msg.price) return;
+          const p = parseFloat(msg.price);
           if (isFinite(p)) {
             binancePrice = p;
             binancePriceEl.textContent = p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -549,7 +561,7 @@ import { scalpEngine } from './scalper.js';
     yesPrices = [];
     binancePrices = [];
     const cfg = SERIES_MAP[currentSeries];
-    if (cfg) startBinanceWS(cfg.binance);
+    if (cfg) startRefPriceWS(cfg.product);
     symbolDropdown.classList.add('hidden');
     loadMarketWindow();
   });
@@ -561,7 +573,7 @@ import { scalpEngine } from './scalper.js';
   // ========== Init ==========
   createChart();
   const cfg = SERIES_MAP[currentSeries];
-  if (cfg) startBinanceWS(cfg.binance);
+  if (cfg) startRefPriceWS(cfg.product);
   loadMarketWindow();
   startPolling();
   renderScalpList();
