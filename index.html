@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=7" />
+  <link rel="stylesheet" href="css/styles.css?v=8" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=9"></script>
+  <script type="module" src="js/app.js?v=10"></script>
 </head>
 <body>
   <div id="app">
@@ -39,14 +39,9 @@
         </div>
 
         <div class="price-info">
-          <div id="kalshi-yes" class="kp yes">YES <span id="yes-pct">—</span>%</div>
-          <div id="kalshi-no" class="kp no">NO <span id="no-pct">—</span>%</div>
+          <div id="kalshi-yes" class="kp yes">YES <span id="yes-pct">—</span>% <span id="yes-mult" class="mult-val">—</span></div>
+          <div id="kalshi-no" class="kp no">NO <span id="no-pct">—</span>% <span id="no-mult" class="mult-val">—</span></div>
           <div id="binance-price" class="binance">BTC —</div>
-        </div>
-
-        <div class="multipliers">
-          <div class="mult pill yes">YES <span id="yes-mult">—</span>x</div>
-          <div class="mult pill no">NO <span id="no-mult">—</span>x</div>
         </div>
 
         <div class="controls">
