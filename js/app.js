@@ -1,0 +1,559 @@
+/**
+ * Kalshi Scalp Overlay — main application.
+ *
+ * Kalshi = main scalping signal (YES% line chart, dip alerts, orderbook)
+ * Binance  = live reference price (WebSocket, shown alongside on chart)
+ *
+ * Tabs:
+ *   Chart    — YES% line chart + Binance price reference + scalp dip alerts
+ *   Orderbook — live YES/NO bid/ask ladder from Kalshi
+ *   Scalp    — signal log with multipliers, P&L tracking, and order placement
+ */
+
+(function () {
+  'use strict';
+
+  // ========== Config ==========
+  const POLL_MS = 4000; // poll Kalshi every 4 seconds (market data is public)
+
+  // Series -> Binance WS mapping
+  const SERIES_MAP = {
+    KXBTC15M: { binance: 'btcusdt@trade', label: 'BTC 15m' },
+    KXETH15M: { binance: 'ethusdt@trade', label: 'ETH 15m' },
+    KXSOL15M: { binance: 'solusdt@trade', label: 'SOL 15m' },
+  };
+
+  // ========== DOM ==========
+  const chartContainer = document.getElementById('chart-container');
+  const tabBtns = document.querySelectorAll('.tab-btn');
+  const tabPanels = document.querySelectorAll('.tab-panel');
+
+  // Chart tab DOM
+  const currentSymbolEl = document.getElementById('current-symbol');
+  const symbolDropdown = document.getElementById('symbol-dropdown');
+  const yesPctEl = document.getElementById('yes-pct');
+  const noPctEl = document.getElementById('no-pct');
+  const yesMultEl = document.getElementById('yes-mult');
+  const noMultEl = document.getElementById('no-mult');
+  const binancePriceEl = document.getElementById('binance-price');
+  const scalpBanner = document.getElementById('scalp-banner');
+  const scalpTitle = document.getElementById('scalp-title');
+  const scalpDetail = document.getElementById('scalp-detail');
+  const scalpDismiss = document.getElementById('scalp-dismiss');
+  const windowTimerEl = document.getElementById('window-timer');
+  const windowTargetEl = document.getElementById('window-target');
+  const windowDipEl = document.getElementById('window-dip');
+  const connectionStatus = document.getElementById('connection-status');
+  const lastUpdateEl = document.getElementById('last-update');
+
+  // Orderbook tab DOM
+  const obYesBids = document.getElementById('ob-yes-bids');
+  const obYesAsks = document.getElementById('ob-yes-asks');
+  const obBestYesBid = document.getElementById('ob-best-yes-bid');
+  const obBestYesAsk = document.getElementById('ob-best-yes-ask');
+  const obMid = document.getElementById('ob-mid');
+  const obSpread = document.getElementById('ob-spread');
+
+  // Scalp tab DOM
+  const scalpList = document.getElementById('scalp-list');
+  const scalpEnabledInput = document.getElementById('scalp-enabled');
+
+  // Trading panel DOM (scalp tab)
+  const proxyUrlInput = document.getElementById('proxy-url');
+  const liveModeInput = document.getElementById('live-mode');
+  const paperModeInput = document.getElementById('paper-mode');
+  const tradeAmountInput = document.getElementById('trade-amount');
+  const placeOrderBtn = document.getElementById('place-order-btn');
+  const tradeStatus = document.getElementById('trade-status');
+
+  // ========== State ==========
+  let currentSeries = 'KXBTC15M';
+  let currentTicker = null;
+  let windowInfo = null;
+  let orderbook = null;
+  let binancePrice = null;
+  let chart = null;
+  let yesLine = null;
+  let binanceLine = null;
+  let yesPrices = [];
+  let binancePrices = [];
+  let pollTimer = null;
+  let binanceWs = null;
+  let isDark = true;
+
+  // Trading state
+  let tradeProxyUrl = '';
+  let liveTrading = false;
+
+  // ========== Chart setup ==========
+  function createChart() {
+    if (chart) chart.remove();
+
+    chart = LightweightCharts.createChart(chartContainer, {
+      layout: {
+        background: { type: 'solid', color: isDark ? '#0b0e11' : '#ffffff' },
+        textColor: isDark ? '#848e9c' : '#333333',
+      },
+      grid: {
+        vertLines: { color: isDark ? '#1e2329' : '#e0e3eb' },
+        horzLines: { color: isDark ? '#1e2329' : '#e0e3eb' },
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      rightPriceScale: {
+        borderColor: isDark ? '#1e2329' : '#e0e3eb',
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+      },
+      leftPriceScale: {
+        borderColor: isDark ? '#1e2329' : '#e0e3eb',
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+        visible: true,
+      },
+      timeScale: {
+        borderColor: isDark ? '#1e2329' : '#e0e3eb',
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      handleScroll: true,
+      handleScale: true,
+    });
+
+    // YES % line (right scale, 0-100)
+    yesLine = chart.addLineSeries({
+      color: '#00bfff',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'right',
+    });
+
+    // Binance price line (left scale, asset price)
+    binanceLine = chart.addLineSeries({
+      color: '#0ecb81',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'left',
+    });
+
+    // Dip zone bands on YES% scale (right)
+    const dipBandTop = chart.addLineSeries({
+      color: 'rgba(246, 70, 93, 0.35)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      priceScaleId: 'right',
+    });
+    const dipBandBot = chart.addLineSeries({
+      color: 'rgba(246, 70, 93, 0.35)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      priceScaleId: 'right',
+    });
+
+    chart.__dipTop = dipBandTop;
+    chart.__dipBot = dipBandBot;
+
+    chart.priceScale('right').applyOptions({
+      scaleMargins: { top: 0.2, bottom: 0.2 },
+    });
+
+    const ro = new ResizeObserver(entries => {
+      if (entries.length === 0 || !entries[0].contentRect) return;
+      chart.applyOptions({ width: entries[0].contentRect.width, height: entries[0].contentRect.height });
+    });
+    ro.observe(chartContainer);
+
+    chart.applyOptions({
+      width: chartContainer.clientWidth,
+      height: chartContainer.clientHeight,
+    });
+  }
+
+  // ========== Binance WebSocket ==========
+  function startBinanceWS(binanceStream) {
+    if (binanceWs) {
+      try { binanceWs.close(); } catch (_) {}
+      binanceWs = null;
+    }
+
+    const url = `wss://stream.binance.com:9443/ws/${binanceStream}`;
+
+    try {
+      binanceWs = new WebSocket(url);
+
+      binanceWs.onopen = () => {
+        setStatus(true, 'Live');
+      };
+
+      binanceWs.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          const p = parseFloat(msg.p);
+          if (isFinite(p)) {
+            binancePrice = p;
+            binancePriceEl.textContent = p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+            const nowSec = Math.floor(Date.now() / 1000);
+            binancePrices.push({ time: nowSec, value: p });
+            if (binancePrices.length > 200) binancePrices.shift();
+            binanceLine.update(binancePrices);
+          }
+        } catch (_) {}
+      };
+
+      binanceWs.onclose = () => {
+        setStatus(true, 'Kalshi only');
+      };
+
+      binanceWs.onerror = () => {
+        try { binanceWs.close(); } catch (_) {}
+        binanceWs = null;
+      };
+    } catch (_) {
+      binanceWs = null;
+    }
+  }
+
+  // ========== Kalshi data ==========
+  async function loadMarketWindow() {
+    try {
+      const wins = await fetchOpenMarkets(currentSeries, 20);
+      if (wins.length === 0) {
+        setStatus(false, 'No open market');
+        return;
+      }
+      const w = wins[0];
+      currentTicker = w.ticker;
+      windowInfo = w;
+      currentSymbolEl.textContent = w.ticker;
+
+      windowTargetEl.textContent = w.target != null ? `Target: $${w.target.toLocaleString()}` : 'Target: —';
+
+      // Dip bands on YES% scale (25 and 30)
+      if (chart) {
+        const startSec = Math.floor(windowInfo.startMs / 1000);
+        const closeSec = Math.floor(windowInfo.closeMs / 1000);
+        chart.__dipTop.setData([{ time: startSec, value: 30 }, { time: closeSec, value: 30 }]);
+        chart.__dipBot.setData([{ time: startSec, value: 25 }, { time: closeSec, value: 25 }]);
+      }
+
+      await poll();
+    } catch (e) {
+      console.error('loadMarketWindow error', e);
+      setStatus(false, e.message || 'Market load failed');
+    }
+  }
+
+  async function poll() {
+    if (!currentTicker) return;
+
+    try {
+      const ob = await fetchOrderbook(currentTicker);
+      orderbook = ob;
+
+      const yesPct = ob.yesPct();
+      const noPct = ob.noPct();
+
+      yesPctEl.textContent = yesPct != null ? yesPct.toFixed(1) : '—';
+      noPctEl.textContent = noPct != null ? noPct.toFixed(1) : '—';
+      yesPctEl.className = 'kp yes' + (yesPct != null && yesPct < 35 ? ' alert' : '');
+      noPctEl.className = 'kp no' + (noPct != null && noPct < 35 ? ' alert' : '');
+
+      const base = 50;
+      yesMultEl.textContent = yesPct != null ? (yesPct / base).toFixed(2) : '—';
+      noMultEl.textContent = noPct != null ? (noPct / base).toFixed(2) : '—';
+
+      // YES% chart point (right scale)
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (yesPct != null) {
+        yesPrices.push({ time: nowSec, value: yesPct });
+        if (yesPrices.length > 200) yesPrices.shift();
+        yesLine.update(yesPrices);
+      }
+
+      // Window timer
+      if (windowInfo) {
+        const remaining = Math.max(0, windowInfo.closeMs - Date.now());
+        const mins = Math.floor(remaining / 60000);
+        const secs = Math.floor((remaining % 60000) / 1000);
+        windowTimerEl.textContent = `Window: ${mins}m ${secs}s left`;
+
+        const low = yesPrices.length ? Math.min(...yesPrices.map(p => p.value)).toFixed(1) : '—';
+        windowDipEl.textContent = `Dip: ${low}%`;
+      }
+
+      renderOrderbook(ob);
+
+      if (windowInfo) {
+        const signal = scalpEngine.tick(ob, windowInfo);
+        if (signal) {
+          showScalpBanner(signal);
+          renderScalpList();
+        }
+      }
+
+      const changed = scalpEngine.updateSignals(yesPct);
+      if (changed.length) renderScalpList();
+
+      lastUpdateEl.textContent = new Date().toLocaleTimeString();
+      setStatus(true, 'Live');
+    } catch (e) {
+      console.error('poll error', e);
+      setStatus(false, 'Poll error');
+    }
+  }
+
+  function setStatus(online, label) {
+    connectionStatus.textContent = (online ? '● ' : '● ') + (label || (online ? 'Live' : 'Offline'));
+    connectionStatus.className = 'status ' + (online ? 'online' : 'offline');
+  }
+
+  // ========== Orderbook render ==========
+  function renderOrderbook(ob) {
+    obYesBids.innerHTML = '';
+    (ob.yesBids || []).slice(0, 8).forEach(l => {
+      obYesBids.insertAdjacentHTML('beforeend', `
+        <div class="ob-row bid">
+          <span class="price">${l.price.toFixed(1)}¢</span>
+          <span class="size">${l.size}</span>
+          <div class="ob-bar" style="width:${Math.min(100, (l.size / Math.max(1, ob.yesBids[0]?.size || 1)) * 100)}%"></div>
+        </div>
+      `);
+    });
+
+    obYesAsks.innerHTML = '';
+    (ob.noBids || []).slice(0, 8).forEach(l => {
+      const yesAsk = 100 - l.price;
+      obYesAsks.insertAdjacentHTML('beforeend', `
+        <div class="ob-row ask">
+          <span class="price">${yesAsk.toFixed(1)}¢</span>
+          <span class="size">${l.size}</span>
+          <div class="ob-bar ask" style="width:${Math.min(100, (l.size / Math.max(1, ob.noBids[0]?.size || 1)) * 100)}%"></div>
+        </div>
+      `);
+    });
+
+    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + '¢' : '—';
+    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + '¢' : '—';
+    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + '¢' : '—';
+    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + '¢' : '—';
+  }
+
+  // ========== Scalp signals ==========
+  function showScalpBanner(signal) {
+    scalpBanner.classList.remove('hidden');
+    scalpTitle.textContent = signal.type + ' Signal';
+    scalpDetail.textContent = `YES hit ${signal.entryPct}% at ${signal.minutesIntoWindow}min into window — double dip zone`;
+  }
+
+  scalpDismiss.addEventListener('click', () => {
+    scalpBanner.classList.add('hidden');
+  });
+
+  function renderScalpList() {
+    const sigs = scalpEngine.getSignals();
+    if (sigs.length === 0) {
+      scalpList.innerHTML = '<div class="scalp-empty">No scalp signals yet. Keep the chart tab open to collect them.</div>';
+      return;
+    }
+
+    scalpList.innerHTML = sigs.map(s => {
+      const cls = s.status === 'hit-target' ? 'hit' : s.status === 'stopped' ? 'stopped' : 'active';
+      const mult = s.multiplier != null ? s.multiplier : '—';
+      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + '¢' : '—';
+      const time = new Date(s.entryTime).toLocaleTimeString();
+      return `
+        <div class="scalp-item ${cls}">
+          <div class="scalp-main">
+            <div class="scalp-type">${s.type}</div>
+            <div class="scalp-meta">${time} · ${s.ticker} · ${s.minutesIntoWindow}min in</div>
+          </div>
+          <div class="scalp-stats">
+            <div class="stat"><span>Entry</span><span class="val">${s.entryPct.toFixed(1)}%</span></div>
+            <div class="stat"><span>Mult</span><span class="val">${mult}</span></div>
+            <div class="stat"><span>P&L</span><span class="val ${s.pnlCents != null && s.pnlCents > 0 ? 'up' : ''}">${pnl}</span></div>
+            <div class="stat pill ${cls}">${s.status}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  scalpEnabledInput.addEventListener('change', (e) => {
+    scalpEngine.setEnabled(e.target.checked);
+  });
+
+  // ========== Trading panel ==========
+  proxyUrlInput.addEventListener('change', (e) => {
+    tradeProxyUrl = e.target.value.trim();
+    setTradeProxy(tradeProxyUrl);
+    updateTradeStatus();
+  });
+
+  liveModeInput.addEventListener('change', (e) => {
+    liveTrading = e.target.checked;
+    if (liveTrading) paperModeInput.checked = false;
+    updateTradeStatus();
+  });
+
+  paperModeInput.addEventListener('change', (e) => {
+    if (e.target.checked) liveTrading = false;
+    liveModeInput.checked = false;
+    updateTradeStatus();
+  });
+
+  function updateTradeStatus() {
+    const mode = liveTrading ? 'LIVE' : tradeProxyUrl ? 'PAPER (proxy set)' : 'PAPER (no proxy)';
+    tradeStatus.textContent = `Mode: ${mode} | ${tradeProxyUrl ? 'Proxy: ' + tradeProxyUrl : 'No proxy'}`;
+    tradeStatus.className = liveTrading ? 'trade-live' : 'trade-paper';
+  }
+
+  async function placeOrder() {
+    if (!currentTicker || !orderbook) {
+      alert('No market loaded yet.');
+      return;
+    }
+
+    const amount = parseFloat(tradeAmountInput.value);
+    if (!isFinite(amount) || amount <= 0) {
+      alert('Enter a valid trade amount.');
+      return;
+    }
+
+    const yesPct = orderbook.yesPct();
+    if (yesPct == null) {
+      alert('No Kalshi price available.');
+      return;
+    }
+
+    // Determine side: buy YES if undervalued, buy NO if overvalued
+    const side = yesPct < 50 ? 'yes' : 'no';
+    const maxPriceCents = side === 'yes' ? Math.round(yesPct) : Math.round(100 - yesPct);
+
+    // Estimate contracts: amount dollars / price cents
+    const pricePerContract = side === 'yes' ? yesPct : (100 - yesPct);
+    const count = Math.floor(amount * 100 / pricePerContract);
+    if (count <= 0) {
+      alert('Amount too small for 1 contract at this price.');
+      return;
+    }
+
+    const confirmMsg = liveTrading
+      ? `PLACE LIVE ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`
+      : `PAPER ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}`;
+
+    if (liveTrading) {
+      const resp = prompt(confirmMsg);
+      if (resp !== 'CONFIRM') {
+        tradeStatus.textContent = 'Live order cancelled.';
+        return;
+      }
+    } else {
+      alert(confirmMsg);
+    }
+
+    if (liveTrading) {
+      try {
+        placeOrderBtn.disabled = true;
+        placeOrderBtn.textContent = 'Placing...';
+        const result = await placeOrderViaProxy({
+          ticker: currentTicker,
+          side,
+          count,
+          maxPriceCents,
+        });
+        tradeStatus.textContent = `LIVE ORDER PLACED: ${JSON.stringify(result)}`;
+        placeOrderBtn.textContent = 'Place Live Order';
+        placeOrderBtn.disabled = false;
+      } catch (e) {
+        console.error('Order error', e);
+        tradeStatus.textContent = 'ORDER FAILED: ' + e.message;
+        placeOrderBtn.textContent = 'Place Live Order';
+        placeOrderBtn.disabled = false;
+      }
+    } else {
+      tradeStatus.textContent = `Paper order logged: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}¢`;
+    }
+  }
+
+  placeOrderBtn.addEventListener('click', placeOrder);
+
+  // ========== Tabs ==========
+  tabBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      tabBtns.forEach(b => b.classList.toggle('active', b === btn));
+      tabPanels.forEach(p => p.classList.toggle('active', p.id === `tab-${btn.dataset.tab}`));
+      if (chart) {
+        chart.applyOptions({ width: chartContainer.clientWidth, height: chartContainer.clientHeight });
+      }
+    });
+  });
+
+  // ========== Theme ==========
+  const themeBtn = document.getElementById('theme-btn');
+  themeBtn.addEventListener('click', () => {
+    isDark = !isDark;
+    document.documentElement.style.setProperty('--bg', isDark ? '#0b0e11' : '#ffffff');
+    document.documentElement.style.setProperty('--bg-secondary', isDark ? '#12161c' : '#f5f5f5');
+    document.documentElement.style.setProperty('--border', isDark ? '#1e2329' : '#e0e3eb');
+    document.documentElement.style.setProperty('--text', isDark ? '#eaecef' : '#1e2329');
+    document.documentElement.style.setProperty('--text-secondary', isDark ? '#848e9c' : '#707a8a');
+    document.documentElement.style.setProperty('--hover', isDark ? '#1e2329' : '#eaecef');
+    createChart();
+    if (yesPrices.length) yesLine.update(yesPrices);
+    if (binancePrices.length) binanceLine.update(binancePrices);
+    renderOrderbook(orderbook);
+  });
+
+  // ========== Orderbook refresh buttons ==========
+  document.getElementById('ob-refresh').addEventListener('click', poll);
+  const obAutoBtn = document.getElementById('ob-auto');
+  obAutoBtn.addEventListener('click', (e) => {
+    const btn = e.target;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      btn.classList.remove('active');
+      btn.textContent = 'Auto 5s';
+    } else {
+      btn.classList.add('active');
+      btn.textContent = 'Auto On';
+      startPolling();
+    }
+  });
+
+  function startPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    poll();
+    pollTimer = setInterval(poll, POLL_MS);
+  }
+
+  // ========== Symbol switch ==========
+  symbolDropdown.addEventListener('click', (e) => {
+    const item = e.target.closest('.dropdown-item');
+    if (!item) return;
+    currentSeries = item.dataset.series;
+    currentSymbolEl.textContent = item.dataset.label || currentSeries;
+    yesPrices = [];
+    binancePrices = [];
+    const cfg = SERIES_MAP[currentSeries];
+    if (cfg) startBinanceWS(cfg.binance);
+    symbolDropdown.classList.add('hidden');
+    loadMarketWindow();
+  });
+
+  document.addEventListener('click', () => {
+    symbolDropdown.classList.add('hidden');
+  });
+
+  // ========== Init ==========
+  createChart();
+  const cfg = SERIES_MAP[currentSeries];
+  if (cfg) startBinanceWS(cfg.binance);
+  loadMarketWindow();
+  startPolling();
+  renderScalpList();
+  updateTradeStatus();
+
+})();
