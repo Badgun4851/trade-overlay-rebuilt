@@ -21,7 +21,16 @@ js/app.js         # Main app: Binance WS + Kalshi polling, dual-scale chart
 manifest.json     # PWA manifest
 sw.js             # Service worker
 icons/            # App icons
+_redirects        # Routes /api/kalshi/* to the relay function
+netlify/functions/kalshi.js  # Server-side relay to Kalshi (browser CORS workaround)
 ```
+
+## Kalshi data goes through a relay
+
+Kalshi's API rejects requests that carry a browser `Origin` header (403, no
+`Access-Control-Allow-Origin`), so a static page cannot call it directly.
+`netlify/functions/kalshi.js` fetches `/api/kalshi/*` from the server (where
+CORS does not apply) and returns the JSON unchanged. No API key is needed.
 
 ## How it works
 
