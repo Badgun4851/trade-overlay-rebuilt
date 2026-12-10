@@ -1,3 +1,6 @@
+import { fetchOpenMarkets, fetchOrderbook, placeOrderViaProxy, setTradeProxy } from './kalshi.js';
+import { scalpEngine } from './scalper.js';
+
 /**
  * Kalshi Scalp Overlay — main application.
  *
