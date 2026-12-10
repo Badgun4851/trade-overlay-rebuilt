@@ -7,10 +7,9 @@
  * so your RSA private key never touches the browser.
  */
 
-const KALSHI_BASES = [
-  'https://api.elections.kalshi.com/trade-api/v2',
-  'https://external-api.kalshi.com/trade-api/v2'
-];
+// Kalshi rejects browser requests (CORS), so all reads go through the
+// Netlify Function relay defined in netlify/functions/kalshi.js
+const KALSHI_BASES = ['/api/kalshi'];
 
 let goodBase = KALSHI_BASES[0];
 
