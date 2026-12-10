@@ -49,6 +49,9 @@ import { scalpEngine } from './scalper.js?v=5';
   const windowDipEl = document.getElementById('window-dip');
   const connectionStatus = document.getElementById('connection-status');
   const lastUpdateEl = document.getElementById('last-update');
+  const predStatsEl = document.getElementById('pred-stats');
+  const predWrongBtn = document.getElementById('pred-wrong');
+  const predLogEl = document.getElementById('pred-log');
 
   // Orderbook tab DOM
   const obYesBids = document.getElementById('ob-yes-bids');
@@ -90,6 +93,149 @@ import { scalpEngine } from './scalper.js?v=5';
   let lastRolloverAt = 0;
   let predUp = null;   // smoothed probability of an upward move (0..1)
   let predSide = 0;    // +1 showing "spike", -1 showing "drop" (hysteresis)
+  let lastMissUntil = 0;
+
+  // ========== Prediction journal + self-correction ==========
+  // Every call is snapshot at most every 5s and scored against the reference
+  // price 30s later. Misses feed a per-series bias (online calibration) and are
+  // kept in localStorage so the odds keep improving and the history survives
+  // reloads.
+  const PRED_KEY = 'kalshi_pred_journal_v1';
+  const PRED_HORIZON_MS = 30000;
+  const PRED_LOG_MAX = 120;
+  const PRED_MOVE_EPS = 0.00005; // ignore moves under 0.005%
+
+  let predModel = loadPredModel();
+
+  function loadPredModel() {
+    try {
+      const m = JSON.parse(localStorage.getItem(PRED_KEY) || 'null');
+      if (m && typeof m === 'object') {
+        return {
+          bias: (m.bias && typeof m.bias === 'object') ? m.bias : {},
+          pending: Array.isArray(m.pending) ? m.pending : [],
+          log: Array.isArray(m.log) ? m.log : [],
+        };
+      }
+    } catch (_) {}
+    return { bias: {}, pending: [], log: [] };
+  }
+
+  function savePredModel() {
+    try { localStorage.setItem(PRED_KEY, JSON.stringify(predModel)); } catch (_) {}
+  }
+
+  function predBias(series) {
+    const b = Number(predModel.bias[series]);
+    return isFinite(b) ? Math.max(-1.2, Math.min(1.2, b)) : 0;
+  }
+
+  function calibrate(p, bias) {
+    const logit = Math.log(p / (1 - p)) + bias;
+    return 1 / (1 + Math.exp(-logit));
+  }
+
+  function recordOutcome(series, pUp, hit, movePct, manual) {
+    const dir = pUp >= 0.5 ? 'spike' : 'drop';
+    const pct = Math.round((pUp >= 0.5 ? pUp : 1 - pUp) * 100);
+    predModel.log.unshift({
+      t: Date.now(),
+      series,
+      pct,
+      dir,
+      hit,
+      movePct: movePct == null ? null : +movePct.toFixed(4),
+      manual: !!manual,
+    });
+    predModel.log = predModel.log.slice(0, PRED_LOG_MAX);
+    if (hit === false) lastMissUntil = Date.now() + 5000;
+  }
+
+  // Score snapshots that are 30s old and retrain the bias toward the truth.
+  function scorePredictions() {
+    if (binancePrice == null) return;
+    const now = Date.now();
+    const due = predModel.pending.filter(s => now - s.t >= PRED_HORIZON_MS);
+    if (!due.length) return;
+    predModel.pending = predModel.pending.filter(s => now - s.t < PRED_HORIZON_MS);
+
+    for (const s of due) {
+      if (s.series !== currentSeries) continue;       // asset changed: drop old snapshots
+      if (Date.now() - s.t > PRED_HORIZON_MS * 3) continue; // tab was hidden too long
+      const move = (binancePrice - s.ref) / s.ref;
+      if (Math.abs(move) < PRED_MOVE_EPS) continue; // flat: not a scorable call
+      const up = move > 0;
+      const predUpDir = s.pUp >= 0.5;
+      const hit = up === predUpDir;
+      const y = up ? 1 : 0;
+      let b = predBias(s.series);
+      b += 0.12 * (y - s.pUp); // logistic gradient step
+      predModel.bias[s.series] = Math.max(-1.2, Math.min(1.2, b));
+      recordOutcome(s.series, s.pUp, hit, move * 100, false);
+    }
+    savePredModel();
+    renderPredStats();
+    renderPredLog();
+  }
+
+  // Manual correction: "that call was wrong" — stronger gradient step.
+  function logManualMiss() {
+    if (predUp == null) return;
+    const series = currentSeries;
+    const last = predModel.pending.pop(); // newest snapshot if available
+    const pUp = last ? last.pUp : predUp;
+    let b = predBias(series);
+    b += 0.3 * ((pUp >= 0.5 ? 0 : 1) - pUp);
+    predModel.bias[series] = Math.max(-1.2, Math.min(1.2, b));
+
+    recordOutcome(series, pUp, false, null, true);
+    savePredModel();
+    renderPredStats();
+    renderPredLog();
+    if (predStatsEl) {
+      predStatsEl.dataset.flash = '1';
+      setTimeout(() => { if (predStatsEl) delete predStatsEl.dataset.flash; }, 2500);
+    }
+  }
+
+  function renderPredStats() {
+    if (!predStatsEl) return;
+    const scored = predModel.log.filter(r => r.hit != null).slice(0, 20);
+    if (!scored.length) {
+      predStatsEl.textContent = 'Pred: —';
+      predStatsEl.className = 'win-pred-score';
+      return;
+    }
+    const hits = scored.filter(r => r.hit).length;
+    const pct = Math.round((hits / scored.length) * 100);
+    predStatsEl.textContent = `Pred: ${pct}% · ${hits}/${scored.length}`;
+    predStatsEl.className = 'win-pred-score ' + (pct >= 60 ? 'good' : pct < 45 ? 'bad' : 'mid');
+    predStatsEl.title = 'Directional hit rate over the last 20 scored calls. Misses retrain the odds; click ↺ wrong to correct one manually.';
+  }
+
+  function renderPredLog() {
+    if (!predLogEl) return;
+    const rows = predModel.log.slice(0, 12);
+    if (!rows.length) {
+      predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>';
+      return;
+    }
+    predLogEl.innerHTML = rows.map(r => {
+      const time = new Date(r.t).toLocaleTimeString();
+      const result = r.hit === true ? '✓ hit' : r.hit === false ? '✗ miss' : '—';
+      const move = r.movePct != null
+        ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
+        : (r.manual ? 'manual' : '—');
+      return `
+        <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}">
+          <span class="pred-time">${time}</span>
+          <span class="pred-call">💡 ${r.pct}% ${r.dir}</span>
+          <span class="pred-move">${move}</span>
+          <span class="pred-res">${result}</span>
+        </div>
+      `;
+    }).join('');
+  }
 
   // Trading state
   let tradeProxyUrl = '';
@@ -225,7 +371,8 @@ import { scalpEngine } from './scalper.js?v=5';
     if (ob.yesPct() == null || !(bidVol > 0) || !(askVol > 0)) { el.classList.add('hidden'); return; }
 
     const imbalance = (bidVol - askVol) / total;
-    const raw = Math.max(0.05, Math.min(0.95, 0.5 + 0.45 * imbalance));
+    const baseP = Math.max(0.05, Math.min(0.95, 0.5 + 0.45 * imbalance));
+    const raw = calibrate(baseP, predBias(currentSeries));
     predUp = predUp == null ? raw : predUp + 0.3 * (raw - predUp);
 
     // Keep the previous direction until the smoothed odds clearly flip
@@ -241,6 +388,7 @@ import { scalpEngine } from './scalper.js?v=5';
 
     const yesPct = ob.yesPct();
     if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
+    if (Date.now() < lastMissUntil) el.classList.add('miss');
     el.title = `Order book top 5 levels: ${Math.round(bidVol)} YES bids vs ${Math.round(askVol)} YES asks — ${Math.round(imbalance * 100)}% imbalance`;
 
     const y = binanceLine.priceToCoordinate(binancePrice);
@@ -254,6 +402,18 @@ import { scalpEngine } from './scalper.js?v=5';
     el.style.left = Math.round(x) + 'px';
     el.style.top = Math.round(y) + 'px';
     el.classList.remove('hidden');
+  }
+
+  // Snapshot the current call every 5s (pending outcomes are scored later).
+  function predTick() {
+    if (!windowInfo || binancePrice == null || predUp == null) return;
+    const now = Date.now();
+    const last = predModel.pending[predModel.pending.length - 1];
+    if (!last || now - last.t >= 5000) {
+      predModel.pending.push({ t: now, series: currentSeries, pUp: predUp, ref: binancePrice });
+      if (predModel.pending.length > 24) predModel.pending.shift();
+    }
+    scorePredictions();
   }
 
   // ========== Reference price feeds (BRTI proxy) ==========
@@ -532,6 +692,7 @@ import { scalpEngine } from './scalper.js?v=5';
 
       renderOrderbook(ob);
       renderPrediction(ob);
+      predTick();
 
       if (windowInfo) {
         const signal = scalpEngine.tick(ob, windowInfo);
@@ -632,6 +793,8 @@ import { scalpEngine } from './scalper.js?v=5';
   scalpEnabledInput.addEventListener('change', (e) => {
     scalpEngine.setEnabled(e.target.checked);
   });
+
+  if (predWrongBtn) predWrongBtn.addEventListener('click', logManualMiss);
 
   // ========== Trading panel ==========
   proxyUrlInput.addEventListener('change', (e) => {
@@ -837,6 +1000,7 @@ import { scalpEngine } from './scalper.js?v=5';
     noPrices = [];
     binancePrices = [];
     targetPrices = [];
+    predModel.pending = [];
     const cfg = SERIES_MAP[currentSeries];
     if (cfg) startRefFeeds(cfg.product);
     symbolDropdown.classList.add('hidden');
@@ -855,6 +1019,8 @@ import { scalpEngine } from './scalper.js?v=5';
   loadMarketWindow();
   startPolling();
   renderScalpList();
+  renderPredStats();
+  renderPredLog();
   updateTradeStatus();
 
 })();
