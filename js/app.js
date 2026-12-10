@@ -198,9 +198,13 @@ import { scalpEngine } from './scalper.js';
             binancePriceEl.textContent = p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
             const nowSec = Math.floor(Date.now() / 1000);
-            binancePrices.push({ time: nowSec, value: p });
-            if (binancePrices.length > 200) binancePrices.shift();
-            binanceLine.update(binancePrices);
+            if (binancePrices.length && binancePrices[binancePrices.length - 1].time === nowSec) {
+              binancePrices[binancePrices.length - 1].value = p;
+            } else {
+              binancePrices.push({ time: nowSec, value: p });
+              if (binancePrices.length > 200) binancePrices.shift();
+            }
+            binanceLine.setData(binancePrices);
           }
         } catch (_) {}
       };
@@ -270,9 +274,13 @@ import { scalpEngine } from './scalper.js';
       // YES% chart point (right scale)
       const nowSec = Math.floor(Date.now() / 1000);
       if (yesPct != null) {
-        yesPrices.push({ time: nowSec, value: yesPct });
-        if (yesPrices.length > 200) yesPrices.shift();
-        yesLine.update(yesPrices);
+        if (yesPrices.length && yesPrices[yesPrices.length - 1].time === nowSec) {
+          yesPrices[yesPrices.length - 1].value = yesPct;
+        } else {
+          yesPrices.push({ time: nowSec, value: yesPct });
+          if (yesPrices.length > 200) yesPrices.shift();
+        }
+        yesLine.setData(yesPrices);
       }
 
       // Window timer
@@ -504,8 +512,8 @@ import { scalpEngine } from './scalper.js';
     document.documentElement.style.setProperty('--text-secondary', isDark ? '#848e9c' : '#707a8a');
     document.documentElement.style.setProperty('--hover', isDark ? '#1e2329' : '#eaecef');
     createChart();
-    if (yesPrices.length) yesLine.update(yesPrices);
-    if (binancePrices.length) binanceLine.update(binancePrices);
+    if (yesPrices.length) yesLine.setData(yesPrices);
+    if (binancePrices.length) binanceLine.setData(binancePrices);
     renderOrderbook(orderbook);
   });
 
