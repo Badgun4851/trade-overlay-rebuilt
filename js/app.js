@@ -372,7 +372,13 @@ import { scalpEngine } from './scalper.js?v=5';
   // deciding toward a coin flip; a widening gap (one line 50% larger than the
   // other = YES 60 / NO 40) means conviction is building.
   function renderPairAlert(ob) {
-    const el = document.getElementById('pair-alert');
+    let el = document.getElementById('pair-alert');
+    if (!el && chart) {
+      el = document.createElement('div');
+      el.id = 'pair-alert';
+      el.className = 'pair-alert hidden';
+      chartContainer.appendChild(el);
+    }
     if (!el || !chart || !ob) return;
 
     const yp = ob.yesPct();
