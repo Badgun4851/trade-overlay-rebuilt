@@ -315,6 +315,41 @@ async function submitPassword() {
   message('Password updated.', 'good');
 }
 
+async function sendTicket() {
+  const messageText = els.ticketMsg.value.trim();
+  if (messageText.length < 5) {
+    message('Describe the problem in a few words first.', 'bad');
+    return;
+  }
+  els.ticketBtn.disabled = true;
+  els.ticketBtn.textContent = 'Sending…';
+  const { data } = await api('/support', {
+    body: {
+      message: messageText,
+      email: state.user && state.user.email,
+      username: state.user && state.user.username,
+    },
+  });
+  els.ticketBtn.disabled = false;
+  els.ticketBtn.textContent = 'Send ticket';
+  if (!data || !data.ok) {
+    message((data && data.error) || 'Ticket failed.', 'bad');
+    return;
+  }
+  els.ticketMsg.value = '';
+  els.ticketOut.classList.remove('hidden');
+  els.ticketOut.innerHTML = '';
+  const line = document.createElement('div');
+  line.textContent = `Ticket ${data.ticket} created.`;
+  const link = document.createElement('a');
+  link.href = data.mailto;
+  link.textContent = 'Email a copy';
+  link.className = 'support-link';
+  els.ticketOut.appendChild(line);
+  els.ticketOut.appendChild(link);
+  message('Ticket saved. Email support if it is urgent.', 'good');
+}
+
 async function makeCode() {
   els.codeBtn.disabled = true;
   const { data } = await api('/code', { body: { days: 365, note: 'admin generated' } });
@@ -369,6 +404,9 @@ function wire() {
     logoutBtn: $('logout-btn'),
     codeBtn: $('code-btn'),
     codeOut: $('code-out'),
+    ticketMsg: $('ticket-msg'),
+    ticketBtn: $('ticket-btn'),
+    ticketOut: $('ticket-out'),
   };
   if (!els.modal) return;
 
@@ -396,6 +434,7 @@ function wire() {
   els.pwBtn.addEventListener('click', submitPassword);
   els.logoutBtn.addEventListener('click', doLogout);
   els.codeBtn.addEventListener('click', makeCode);
+  if (els.ticketBtn) els.ticketBtn.addEventListener('click', sendTicket);
 
   document.querySelectorAll('.account-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
