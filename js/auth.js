@@ -148,9 +148,9 @@ function open(reason) {
   if (!els.modal) return;
   els.modal.classList.remove('hidden');
   document.body.classList.add('auth-open');
-  if (reason) message(reason, 'warn');
   if (state.signedIn) showAccount();
   else showTab('login');
+  if (reason) message(reason, 'warn');
   setTimeout(() => {
     const focus = state.signedIn ? els.redeemCode : els.loginUser;
     if (focus) focus.focus();
