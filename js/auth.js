@@ -176,11 +176,11 @@ function updateLockUi() {
   } else if (hasAccess() && badge) {
     badge.remove();
   }
-  const acctBtn = $('account-btn');
-  if (acctBtn) {
-    acctBtn.classList.toggle('signed-in', state.signedIn);
-    acctBtn.title = state.signedIn ? `Signed in as ${state.user.username}` : 'Sign in';
-  }
+  document.querySelectorAll('.account-btn').forEach((btn) => {
+    btn.classList.toggle('signed-in', state.signedIn);
+    btn.title = state.signedIn ? `Signed in as ${state.user.username}` : 'Sign in';
+    if (btn.id === 'account-btn-scalp') btn.textContent = state.signedIn ? state.user.username : 'Sign in';
+  });
   onAccessChange(hasAccess(), state.user);
 }
 
@@ -198,6 +198,14 @@ async function refresh() {
   }
   state.ready = true;
   updateLockUi();
+  if (!state.signedIn) {
+    const active = document.querySelector('.tab-btn.active');
+    if (active && active.dataset.tab === 'scalp') {
+      const chartBtn = document.querySelector('.tab-btn[data-tab="chart"]');
+      if (chartBtn) chartBtn.click();
+      open('Your session ended. Sign in again to use Scalp + Trade.');
+    }
+  }
   if (!els.modal || els.modal.classList.contains('hidden')) return;
   if (state.signedIn) showAccount();
   else showTab('login');
@@ -389,8 +397,13 @@ function wire() {
   els.logoutBtn.addEventListener('click', doLogout);
   els.codeBtn.addEventListener('click', makeCode);
 
-  const acctBtn = $('account-btn');
-  if (acctBtn) acctBtn.addEventListener('click', () => (state.signedIn ? (open(), showAccount()) : (open(), showTab('login'))));
+  document.querySelectorAll('.account-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      open();
+      if (state.signedIn) showAccount();
+      else showTab('login');
+    });
+  });
 
   const supportLinks = document.querySelectorAll('[data-open-support]');
   supportLinks.forEach((el) => {
