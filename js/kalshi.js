@@ -124,8 +124,9 @@ async function signedFetch(method, path, body) {
   if (!tradeKey.cryptoKey) throw new Error('Upload your Kalshi private key first.');
   if (!tradeKey.id) throw new Error('Enter your Kalshi API Key ID first.');
 
-  const ts = String(Math.floor(Date.now() / 1000));
-  const msg = new TextEncoder().encode(ts + method + KALSHI_SIGN_PREFIX + path);
+  // Kalshi expects the timestamp in milliseconds.
+  const ts = String(Date.now());
+  const msg = new TextEncoder().encode(ts + method.toUpperCase() + KALSHI_SIGN_PREFIX + path);
   const sig = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, tradeKey.cryptoKey, msg);
 
   const headers = {

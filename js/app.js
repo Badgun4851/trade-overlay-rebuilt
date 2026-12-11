@@ -8,7 +8,7 @@ import {
   getTradingKeyInfo,
   keyIdFromFilename,
   verifyTradingKey,
-} from './kalshi.js?v=5';
+} from './kalshi.js?v=6';
 import { scalpEngine } from './scalper.js?v=5';
 import { initAuth } from './auth.js?v=5';
 
@@ -437,25 +437,12 @@ import { initAuth } from './auth.js?v=5';
       height: chartContainer.clientHeight,
     });
 
-    // In-chart prediction marker anchored to the reference-price line
-    if (!document.getElementById('pred-eye')) {
-      const eye = document.createElement('div');
-      eye.id = 'pred-eye';
-      eye.className = 'pred-eye hidden';
-      eye.innerHTML = `
-        <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="predBeamFade" x1="1" y1="0" x2="0" y2="0">
-              <stop offset="0" stop-color="#f0b90b" stop-opacity="0.5" />
-              <stop offset="0.6" stop-color="#f0b90b" stop-opacity="0.18" />
-              <stop offset="1" stop-color="#f0b90b" stop-opacity="0.04" />
-            </linearGradient>
-          </defs>
-          <polygon points="100,12 100,20 0,0 0,32" fill="url(#predBeamFade)"></polygon>
-        </svg>
-        <span class="pred-eye-text">—</span>
-      `;
-      chartContainer.appendChild(eye);
+    // Prediction badge anchored to the reference-price line
+    if (!document.getElementById('pred-bulb')) {
+      const predBulb = document.createElement('div');
+      predBulb.id = 'pred-bulb';
+      predBulb.className = 'pred-bulb hidden';
+      chartContainer.appendChild(predBulb);
     }
 
     // In-chart YES/NO convergence / divergence alert
@@ -534,9 +521,8 @@ import { initAuth } from './auth.js?v=5';
   // liquidity available to buy YES (i.e. YES asks) = selling pressure. The
   // top-5 imbalance maps to a 5-95% directional probability.
   function renderPrediction(ob) {
-    const el = document.getElementById('pred-eye');
+    const el = document.getElementById('pred-bulb');
     if (!el || !chart || !ob || binancePrice == null) return;
-    const textEl = el.querySelector('.pred-eye-text');
 
     const bidVol = (ob.yesBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
     const askVol = (ob.noBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
@@ -565,9 +551,8 @@ import { initAuth } from './auth.js?v=5';
     }
     predConfident = true;
 
-    if (textEl) textEl.textContent = `${pct}%`;
-    el.className = 'pred-eye ' + (up ? 'up' : 'down');
-    el.dataset.dir = up ? 'spike' : 'drop';
+    el.textContent = `${pct}% ${up ? 'spike' : 'drop'}`;
+    el.className = 'pred-bulb ' + (up ? 'up' : 'down');
 
     const yesPct = ob.yesPct();
     if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
@@ -580,26 +565,11 @@ import { initAuth } from './auth.js?v=5';
     const last = binancePrices[binancePrices.length - 1];
     let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
     if (x == null) x = chartContainer.clientWidth - 80;
+    // Sit just left of the live tip so the % reads "in front of" the green line.
+    x = Math.max(70, Math.min(chartContainer.clientWidth - 4, x - 6));
 
-    // Tilt the eye along the green line's recent slope (clamped to ±38°)
-    let tilt = 0;
-    if (binancePrices.length > 6 && last) {
-      const prev = binancePrices[Math.max(0, binancePrices.length - 8)];
-      const px1 = chart.timeScale().timeToCoordinate(prev.time);
-      const py1 = binanceLine.priceToCoordinate(prev.value);
-      const px2 = chart.timeScale().timeToCoordinate(last.time);
-      const py2 = binanceLine.priceToCoordinate(last.value);
-      if (px1 != null && py1 != null && px2 != null && py2 != null) {
-        const dx = Math.max(1, px2 - px1);
-        tilt = Math.max(-38, Math.min(38, Math.atan2(py2 - py1, dx) * 180 / Math.PI));
-      }
-    }
-    el.style.setProperty('--tilt', tilt.toFixed(1) + 'deg');
-
-    // Tip of the eye sits on the line; body extends left into the chart
-    const xTip = Math.max(96, Math.min(chartContainer.clientWidth - 2, x - 2));
-    el.style.left = Math.round(xTip - 96) + 'px';
-    el.style.top = Math.round(y - 17) + 'px';
+    el.style.left = Math.round(x) + 'px';
+    el.style.top = Math.round(y) + 'px';
     el.classList.remove('hidden');
   }
 
@@ -892,8 +862,15 @@ import { initAuth } from './auth.js?v=5';
         windowTimerEl.textContent = `Window: ${mins}m ${secs}s left`;
 
         const inWindow = yesPrices.filter(p => p.time * 1000 >= windowInfo.startMs);
-        const low = inWindow.length ? Math.min(...inWindow.map(p => p.value)).toFixed(1) : '—';
-        windowDipEl.textContent = `Dip: ${low}%`;
+        const lowNum = inWindow.length ? Math.min(...inWindow.map(p => p.value)) : null;
+        const low = lowNum != null ? lowNum.toFixed(1) : '-';
+        let peakAfter = '-';
+        if (lowNum != null) {
+          const dipIdx = inWindow.findIndex(p => p.value === lowNum);
+          const after = dipIdx >= 0 ? inWindow.slice(dipIdx + 1) : [];
+          if (after.length) peakAfter = Math.max(...after.map(p => p.value)).toFixed(1);
+        }
+        windowDipEl.textContent = `Dip: ${low}% · Peak after: ${peakAfter}%`;
       }
 
       renderOrderbook(ob);
