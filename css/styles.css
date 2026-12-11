@@ -1415,3 +1415,6 @@ body.auth-open { overflow: hidden; }
   .auth-card { margin-top: 1vh; padding: 16px 14px 13px; }
   .auth-brand h2 { font-size: 15px; }
 }
+.scalp-header-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.scalp-header-row h2 { margin: 0; }
+.admin-hint { margin: 2px 0 0; font-size: 10px; line-height: 1.45; color: var(--text-secondary, #848e9c); }
