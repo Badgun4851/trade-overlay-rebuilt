@@ -10,7 +10,7 @@ import {
   verifyTradingKey,
 } from './kalshi.js?v=5';
 import { scalpEngine } from './scalper.js?v=5';
-import { initAuth } from './auth.js?v=2';
+import { initAuth } from './auth.js?v=3';
 
 /**
  * Kalshi Scalp Overlay — main application.
