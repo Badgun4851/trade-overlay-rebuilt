@@ -123,7 +123,7 @@ function renderAccount() {
   }
   const u = state.user;
   const paid = hasAccess();
-  els.who.textContent = u.username + (u.isAdmin ? ' · admin' : '');
+  els.who.textContent = u.isAdmin && u.username !== 'admin' ? `${u.username} · admin` : u.username;
   els.whoEmail.textContent = u.email || '';
 
   if (u.isAdmin) {
