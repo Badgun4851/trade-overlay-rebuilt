@@ -464,7 +464,9 @@ async function getKnowledge(env, topic) {
     index = idx.value;
   } catch (_) { /* index optional */ }
   return {
-    topics: keys.map(k => k.slice('knowledge/'.length).replace(/\.md$/, '')),
+    topics: keys
+      .filter(k => k.endsWith('.md'))
+      .map(k => k.slice('knowledge/'.length).replace(/\.md$/, '')),
     keys,
     index,
   };
