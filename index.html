@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -10,16 +10,15 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=11" />
+  <link rel="stylesheet" href="css/styles.css?v=13" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=16"></script>
+  <script type="module" src="js/app.js?v=18"></script>
 </head>
 <body>
   <div id="app">
     <!-- Tab navigation -->
     <nav class="tab-nav">
       <button class="tab-btn active" data-tab="chart">Chart</button>
-      <button class="tab-btn" data-tab="orderbook">Orderbook</button>
       <button class="tab-btn" data-tab="scalp">Scalp + Trade</button>
     </nav>
 
@@ -93,11 +92,9 @@
         <span id="connection-status" class="status online">● Live</span>
         <span id="last-update">—</span>
       </footer>
-    </div>
 
-    <!-- ==================== ORDERBOOK TAB ==================== -->
-    <div id="tab-orderbook" class="tab-panel">
-      <div class="ob-panel">
+      <!-- Order book (bottom of the graph, above the donate bar) -->
+      <section class="ob-panel ob-inline">
         <div class="ob-header">
           <h2>Live Orderbook</h2>
           <div class="ob-actions">
@@ -135,7 +132,7 @@
             <span id="ob-spread" class="value">—</span>
           </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <!-- ==================== SCALP + TRADE TAB ==================== -->
@@ -143,7 +140,7 @@
       <div class="scalp-panel">
         <div class="scalp-header">
           <h2>Scalp Signals</h2>
-          <p class="scalp-note">Alerts when YES% drops to 25–30% in the first 3 minutes of a 15m window (double dip zone).</p>
+          <p class="scalp-note">Dip watch when YES% drops to 25–30% in the first 3 minutes of a 15m window. New rules: watch 5–2% high-risk dips for steady resistance; no new bids in the last 4 minutes.</p>
         </div>
 
         <div class="scalp-controls">
@@ -161,7 +158,7 @@
           </div>
           <div class="thresh">
             <label>Exit target (YES %)</label>
-            <div class="thresh-val">45–55%</div>
+            <div class="thresh-val">45–90%</div>
           </div>
           <div class="thresh">
             <label>Max hold</label>
@@ -178,9 +175,20 @@
 
           <div class="trade-form">
             <div class="form-group">
-              <label>Trade proxy URL</label>
-              <input type="text" id="proxy-url" placeholder="http://localhost:3333" />
-              <div class="form-note">Local Node proxy that signs with your RSA key. Leave empty for paper only.</div>
+              <label>Kalshi API Key ID</label>
+              <input type="text" id="key-id" placeholder="e5ef2326-…" autocomplete="off" spellcheck="false" />
+              <div class="form-note">Kalshi → Account → API Keys. It usually matches the prefix of the .txt filename.</div>
+            </div>
+
+            <div class="form-group">
+              <label>Private key file (.txt / .pem)</label>
+              <div class="key-row">
+                <label class="file-btn" for="key-file">Choose file</label>
+                <input type="file" id="key-file" accept=".txt,.pem,text/plain" hidden />
+                <button type="button" id="key-verify" class="mini-btn">Verify</button>
+                <button type="button" id="key-forget" class="mini-btn">Forget</button>
+              </div>
+              <div id="key-status" class="key-status">No key loaded — live trading off.</div>
             </div>
 
             <div class="env-toggle">
@@ -206,8 +214,10 @@
           </div>
 
           <div class="trade-warning">
-            ⚠️ Live trading places REAL orders on Kalshi. You can lose your deposit.
-            Start with $1–$5 per trade. Your RSA private key never leaves this machine.
+            ⚠️ Live trading places REAL orders on Kalshi and can lose your deposit. Start with $1–$5.
+            Your private key is used only in this browser to sign requests and is stored in this browser's
+            localStorage; it is never sent to the relay, GitHub, or any server. Use a dedicated key and
+            press <strong>Forget</strong> on shared machines.
           </div>
         </div>
 
@@ -219,8 +229,9 @@
         <div class="pred-panel">
           <div class="pred-head">
             <h3>Prediction Log</h3>
-            <span class="pred-note">Each 💡 call is checked 30s later. Misses retrain the odds and stay saved here for future reference.</span>
+            <span class="pred-note">Each call is checked 30s later. TRUE = predicted spike, FALSE = predicted drop. Misses retrain the odds; the $ figure is a simulated $1 paper vote.</span>
           </div>
+          <div id="pred-summary" class="pred-summary"></div>
           <div id="pred-log" class="pred-log">
             <div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>
           </div>
@@ -228,14 +239,14 @@
       </div>
     </div>
 
-    <!-- ==================== DONATE ==================== -->
+    <!-- ==================== SUPPORT + DONATE ==================== -->
     <footer class="donate-bar">
       <a class="donate-btn"
          href="https://www.paypal.com/cgi-bin/webscr?cmd=_donations&amp;business=robbab4851%40gmail.com&amp;item_name=Kalshi%20Scalp%20Overlay&amp;currency_code=USD&amp;no_shipping=1&amp;no_note=1"
          target="_blank" rel="noopener noreferrer">
         <span class="donate-heart">♥</span> Donate via PayPal
       </a>
-      <span class="donate-note">Tips to robbab4851@gmail.com</span>
+      <a class="support-link" href="mailto:robbab4851@gmail.com?subject=Kalshi%20Scalp%20Overlay%20Support">Email support</a>
     </footer>
   </div>
 </body>
