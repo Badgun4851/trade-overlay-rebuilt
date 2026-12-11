@@ -1,6 +1,6 @@
-﻿/**
+/**
  * Accounts, sessions, paid access, IP limits, support tickets.
- * Cloudflare Pages Function â€” KV namespace bound as VAULT.
+ * Cloudflare Pages Function — KV namespace bound as VAULT.
  *
  * Routes (all JSON):
  *   POST /api/auth/register  {username, password, email}
@@ -259,7 +259,7 @@ async function register(request, env) {
   const password = String(body.password || '');
   const email = String(body.email || '').trim();
 
-  if (!usernameOk(username)) return fail('Username must be 3â€“32 characters: letters, numbers, dot, dash, underscore.');
+  if (!usernameOk(username)) return fail('Username must be 3–32 characters: letters, numbers, dot, dash, underscore.');
   if (username.toLowerCase() === 'admin') return fail('That username is reserved.', 409);
   if (password.length < 8) return fail('Password must be at least 8 characters.');
   if (!emailOk(email)) return fail('Enter a valid email address.');
