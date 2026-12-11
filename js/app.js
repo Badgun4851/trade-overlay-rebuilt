@@ -1,4 +1,14 @@
-import { fetchOpenMarkets, fetchOrderbook, placeOrderViaProxy, setTradeProxy } from './kalshi.js?v=4';
+import {
+  fetchOpenMarkets,
+  fetchOrderbook,
+  placeOrderLive,
+  setTradingKey,
+  clearTradingKey,
+  loadTradingKey,
+  getTradingKeyInfo,
+  keyIdFromFilename,
+  verifyTradingKey,
+} from './kalshi.js?v=5';
 import { scalpEngine } from './scalper.js?v=5';
 
 /**
@@ -52,6 +62,7 @@ import { scalpEngine } from './scalper.js?v=5';
   const predStatsEl = document.getElementById('pred-stats');
   const predWrongBtn = document.getElementById('pred-wrong');
   const predLogEl = document.getElementById('pred-log');
+  const predSummaryEl = document.getElementById('pred-summary');
   const pairGapEl = document.getElementById('pair-gap');
 
   // Orderbook tab DOM
@@ -67,7 +78,11 @@ import { scalpEngine } from './scalper.js?v=5';
   const scalpEnabledInput = document.getElementById('scalp-enabled');
 
   // Trading panel DOM (scalp tab)
-  const proxyUrlInput = document.getElementById('proxy-url');
+  const keyIdInput = document.getElementById('key-id');
+  const keyFileInput = document.getElementById('key-file');
+  const keyStatusEl = document.getElementById('key-status');
+  const keyVerifyBtn = document.getElementById('key-verify');
+  const keyForgetBtn = document.getElementById('key-forget');
   const liveModeInput = document.getElementById('live-mode');
   const paperModeInput = document.getElementById('paper-mode');
   const tradeAmountInput = document.getElementById('trade-amount');
@@ -94,6 +109,7 @@ import { scalpEngine } from './scalper.js?v=5';
   let lastRolloverAt = 0;
   let predUp = null;   // smoothed probability of an upward move (0..1)
   let predSide = 0;    // +1 showing "spike", -1 showing "drop" (hysteresis)
+  let predConfident = false; // true when the displayed call is above the 55% floor
   let lastMissUntil = 0;
   let pairState = 'none'; // none | watch | collide | split
 
@@ -106,6 +122,7 @@ import { scalpEngine } from './scalper.js?v=5';
   const PRED_HORIZON_MS = 30000;
   const PRED_LOG_MAX = 120;
   const PRED_MOVE_EPS = 0.00005; // ignore moves under 0.005%
+  const PRED_MIN_PCT = 55;       // ignore 55% and below (no edge)
 
   let predModel = loadPredModel();
 
@@ -137,15 +154,41 @@ import { scalpEngine } from './scalper.js?v=5';
     return 1 / (1 + Math.exp(-logit));
   }
 
-  function recordOutcome(series, pUp, hit, movePct, manual) {
-    const dir = pUp >= 0.5 ? 'spike' : 'drop';
-    const pct = Math.round((pUp >= 0.5 ? pUp : 1 - pUp) * 100);
+  function recordOutcome(series, snap, hit, movePct, manual) {
+    const pUp = snap.pUp;
+    const vote = pUp >= 0.5;              // boolean vote: true = spike, false = drop
+    const dir = vote ? 'spike' : 'drop';
+    const pct = Math.round((vote ? pUp : 1 - pUp) * 100);
+    const entryYesPct = snap.yesPct != null
+      ? snap.yesPct
+      : (orderbook ? orderbook.yesPct() : null);
+
+    // Simulated $1 "fake vote": buy the side the prediction voted for and settle
+    // it at 100 (win) or 0 (loss). This is paper only — no real order is sent.
+    let paper = null;
+    if (hit != null && entryYesPct != null) {
+      const px = vote ? entryYesPct : 100 - entryYesPct;
+      if (px > 0 && px < 100) {
+        const contracts = 100 / px;
+        paper = {
+          side: vote ? 'yes' : 'no',
+          entry: +px.toFixed(1),
+          pnl: +(hit ? contracts - 1 : -1).toFixed(2),
+        };
+      }
+    }
+
     predModel.log.unshift({
       t: Date.now(),
       series,
-      pct,
+      start: pct,          // starting vote scored when the call was made
+      pUp: +pUp.toFixed(4),
+      vote,                // boolean: true = spike, false = drop
       dir,
       hit,
+      correct: hit,        // explicit boolean result (null until scored)
+      entryYesPct: entryYesPct != null ? +entryYesPct.toFixed(1) : null,
+      paper,
       movePct: movePct == null ? null : +movePct.toFixed(4),
       manual: !!manual,
     });
@@ -173,7 +216,7 @@ import { scalpEngine } from './scalper.js?v=5';
       let b = predBias(s.series);
       b += 0.12 * (y - s.pUp); // logistic gradient step
       predModel.bias[s.series] = Math.max(-1.2, Math.min(1.2, b));
-      recordOutcome(s.series, s.pUp, hit, move * 100, false);
+      recordOutcome(s.series, s, hit, move * 100, false);
     }
     savePredModel();
     renderPredStats();
@@ -190,7 +233,10 @@ import { scalpEngine } from './scalper.js?v=5';
     b += 0.3 * ((pUp >= 0.5 ? 0 : 1) - pUp);
     predModel.bias[series] = Math.max(-1.2, Math.min(1.2, b));
 
-    recordOutcome(series, pUp, false, null, true);
+    recordOutcome(series, {
+      pUp,
+      yesPct: last && last.yesPct != null ? last.yesPct : (orderbook ? orderbook.yesPct() : null),
+    }, false, null, true);
     savePredModel();
     renderPredStats();
     renderPredLog();
@@ -200,23 +246,55 @@ import { scalpEngine } from './scalper.js?v=5';
     }
   }
 
+  function predCounts() {
+    const scored = predModel.log.filter(r => r.correct != null || r.hit != null);
+    const hits = scored.filter(r => r.hit === true).length;
+    const miss = scored.filter(r => r.hit === false).length;
+    const rate = scored.length ? Math.round((hits / scored.length) * 100) : null;
+    let paper = 0;
+    let paperBets = 0;
+    for (const r of scored) {
+      if (r.paper && isFinite(r.paper.pnl)) { paper += r.paper.pnl; paperBets++; }
+    }
+    return { total: scored.length, hits, miss, rate, paper, paperBets };
+  }
+
   function renderPredStats() {
     if (!predStatsEl) return;
-    const scored = predModel.log.filter(r => r.hit != null).slice(0, 20);
-    if (!scored.length) {
+    const c = predCounts();
+    if (!c.total) {
       predStatsEl.textContent = 'Pred: —';
       predStatsEl.className = 'win-pred-score';
       return;
     }
-    const hits = scored.filter(r => r.hit).length;
-    const pct = Math.round((hits / scored.length) * 100);
-    predStatsEl.textContent = `Pred: ${pct}% · ${hits}/${scored.length}`;
-    predStatsEl.className = 'win-pred-score ' + (pct >= 60 ? 'good' : pct < 45 ? 'bad' : 'mid');
-    predStatsEl.title = 'Directional hit rate over the last 20 scored calls. Misses retrain the odds; click ↺ wrong to correct one manually.';
+    predStatsEl.textContent = `Pred: ${c.rate}% · ${c.hits}/${c.total}`;
+    predStatsEl.className = 'win-pred-score ' + (c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid');
+    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Misses retrain the odds; click ↺ wrong to correct one manually.`;
+  }
+
+  function renderPredSummary() {
+    if (!predSummaryEl) return;
+    const c = predCounts();
+    if (!c.total) {
+      predSummaryEl.innerHTML = '<span class="pred-chip">No scored calls yet</span>';
+      return;
+    }
+    const paperCls = c.paper > 0 ? 'good' : c.paper < 0 ? 'bad' : '';
+    const paperStr = c.paperBets
+      ? `${c.paper > 0 ? '+' : c.paper < 0 ? '−' : ''}$${Math.abs(c.paper).toFixed(2)}`
+      : '—';
+    predSummaryEl.innerHTML = `
+      <span class="pred-chip">${c.total} calls</span>
+      <span class="pred-chip good">✓ ${c.hits} correct</span>
+      <span class="pred-chip bad">✗ ${c.miss} wrong</span>
+      <span class="pred-chip ${c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid'}">${c.rate}% hit rate</span>
+      <span class="pred-chip ${paperCls}" title="Simulated $1 bet on every scored call, settled at 100 or 0. Paper only.">paper ${paperStr}</span>
+    `;
   }
 
   function renderPredLog() {
     if (!predLogEl) return;
+    renderPredSummary();
     const rows = predModel.log.slice(0, 12);
     if (!rows.length) {
       predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>';
@@ -224,15 +302,25 @@ import { scalpEngine } from './scalper.js?v=5';
     }
     predLogEl.innerHTML = rows.map(r => {
       const time = new Date(r.t).toLocaleTimeString();
-      const result = r.hit === true ? '✓ hit' : r.hit === false ? '✗ miss' : '—';
+      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong' : '—';
       const move = r.movePct != null
         ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
         : (r.manual ? 'manual' : '—');
+      const start = r.start != null ? r.start : r.pct;
+      const vote = typeof r.vote === 'boolean' ? r.vote : (r.dir ? r.dir === 'spike' : null);
+      const voteLabel = vote == null ? '—' : vote ? 'TRUE' : 'FALSE';
+      const voteCls = vote == null ? 'none' : vote ? 'true' : 'false';
+      const paper = r.paper && isFinite(r.paper.pnl)
+        ? `${r.paper.pnl > 0 ? '+' : r.paper.pnl < 0 ? '−' : ''}$${Math.abs(r.paper.pnl).toFixed(2)}`
+        : '—';
+      const paperCls = r.paper && r.paper.pnl > 0 ? 'good' : r.paper && r.paper.pnl < 0 ? 'bad' : '';
       return `
         <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}">
           <span class="pred-time">${time}</span>
-          <span class="pred-call">💡 ${r.pct}% ${r.dir}</span>
+          <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir}</span>
+          <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
           <span class="pred-move">${move}</span>
+          <span class="pred-paper ${paperCls}">${paper}</span>
           <span class="pred-res">${result}</span>
         </div>
       `;
@@ -240,7 +328,6 @@ import { scalpEngine } from './scalper.js?v=5';
   }
 
   // Trading state
-  let tradeProxyUrl = '';
   let liveTrading = false;
 
   // ========== Chart setup ==========
@@ -349,13 +436,25 @@ import { scalpEngine } from './scalper.js?v=5';
       height: chartContainer.clientHeight,
     });
 
-    // In-chart prediction badge (anchored to the reference-price line)
-    if (!document.getElementById('pred-bulb')) {
-      const pred = document.createElement('div');
-      pred.id = 'pred-bulb';
-      pred.className = 'pred-bulb hidden';
-      pred.textContent = '💡 —';
-      chartContainer.appendChild(pred);
+    // In-chart prediction marker anchored to the reference-price line
+    if (!document.getElementById('pred-eye')) {
+      const eye = document.createElement('div');
+      eye.id = 'pred-eye';
+      eye.className = 'pred-eye hidden';
+      eye.innerHTML = `
+        <svg viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="predBeamFade" x1="1" y1="0" x2="0" y2="0">
+              <stop offset="0" stop-color="#f0b90b" stop-opacity="0.5" />
+              <stop offset="0.6" stop-color="#f0b90b" stop-opacity="0.18" />
+              <stop offset="1" stop-color="#f0b90b" stop-opacity="0.04" />
+            </linearGradient>
+          </defs>
+          <polygon points="100,12 100,20 0,0 0,32" fill="url(#predBeamFade)"></polygon>
+        </svg>
+        <span class="pred-eye-text">—</span>
+      `;
+      chartContainer.appendChild(eye);
     }
 
     // In-chart YES/NO convergence / divergence alert
@@ -434,8 +533,9 @@ import { scalpEngine } from './scalper.js?v=5';
   // liquidity available to buy YES (i.e. YES asks) = selling pressure. The
   // top-5 imbalance maps to a 5-95% directional probability.
   function renderPrediction(ob) {
-    const el = document.getElementById('pred-bulb');
+    const el = document.getElementById('pred-eye');
     if (!el || !chart || !ob || binancePrice == null) return;
+    const textEl = el.querySelector('.pred-eye-text');
 
     const bidVol = (ob.yesBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
     const askVol = (ob.noBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
@@ -456,13 +556,22 @@ import { scalpEngine } from './scalper.js?v=5';
     const up = predSide > 0;
     const pct = Math.round((up ? predUp : 1 - predUp) * 100);
 
-    el.textContent = `💡 ${pct}% ${up ? 'spike' : 'drop'}`;
-    el.className = 'pred-bulb ' + (up ? 'up' : 'down');
+    // Ignore weak reads: 55% and below are not actionable and are not logged.
+    if (pct <= PRED_MIN_PCT) {
+      predConfident = false;
+      el.classList.add('hidden');
+      return;
+    }
+    predConfident = true;
+
+    if (textEl) textEl.textContent = `${pct}%`;
+    el.className = 'pred-eye ' + (up ? 'up' : 'down');
+    el.dataset.dir = up ? 'spike' : 'drop';
 
     const yesPct = ob.yesPct();
     if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
     if (Date.now() < lastMissUntil) el.classList.add('miss');
-    el.title = `Order book top 5 levels: ${Math.round(bidVol)} YES bids vs ${Math.round(askVol)} YES asks — ${Math.round(imbalance * 100)}% imbalance`;
+    el.title = `${pct}% ${up ? 'spike' : 'drop'} · order book top 5: ${Math.round(bidVol)} YES bids vs ${Math.round(askVol)} YES asks — ${Math.round(imbalance * 100)}% imbalance`;
 
     const y = binanceLine.priceToCoordinate(binancePrice);
     if (y == null) { el.classList.add('hidden'); return; }
@@ -470,10 +579,26 @@ import { scalpEngine } from './scalper.js?v=5';
     const last = binancePrices[binancePrices.length - 1];
     let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
     if (x == null) x = chartContainer.clientWidth - 80;
-    x = Math.max(70, Math.min(chartContainer.clientWidth - 4, x - 6));
 
-    el.style.left = Math.round(x) + 'px';
-    el.style.top = Math.round(y) + 'px';
+    // Tilt the eye along the green line's recent slope (clamped to ±38°)
+    let tilt = 0;
+    if (binancePrices.length > 6 && last) {
+      const prev = binancePrices[Math.max(0, binancePrices.length - 8)];
+      const px1 = chart.timeScale().timeToCoordinate(prev.time);
+      const py1 = binanceLine.priceToCoordinate(prev.value);
+      const px2 = chart.timeScale().timeToCoordinate(last.time);
+      const py2 = binanceLine.priceToCoordinate(last.value);
+      if (px1 != null && py1 != null && px2 != null && py2 != null) {
+        const dx = Math.max(1, px2 - px1);
+        tilt = Math.max(-38, Math.min(38, Math.atan2(py2 - py1, dx) * 180 / Math.PI));
+      }
+    }
+    el.style.setProperty('--tilt', tilt.toFixed(1) + 'deg');
+
+    // Tip of the eye sits on the line; body extends left into the chart
+    const xTip = Math.max(96, Math.min(chartContainer.clientWidth - 2, x - 2));
+    el.style.left = Math.round(xTip - 96) + 'px';
+    el.style.top = Math.round(y - 17) + 'px';
     el.classList.remove('hidden');
   }
 
@@ -482,8 +607,14 @@ import { scalpEngine } from './scalper.js?v=5';
     if (!windowInfo || binancePrice == null || predUp == null) return;
     const now = Date.now();
     const last = predModel.pending[predModel.pending.length - 1];
-    if (!last || now - last.t >= 5000) {
-      predModel.pending.push({ t: now, series: currentSeries, pUp: predUp, ref: binancePrice });
+    if (predConfident && (!last || now - last.t >= 5000)) {
+      predModel.pending.push({
+        t: now,
+        series: currentSeries,
+        pUp: predUp,
+        ref: binancePrice,
+        yesPct: orderbook ? orderbook.yesPct() : null,
+      });
       if (predModel.pending.length > 24) predModel.pending.shift();
       savePredModel();
     }
@@ -872,14 +1003,115 @@ import { scalpEngine } from './scalper.js?v=5';
   if (predWrongBtn) predWrongBtn.addEventListener('click', logManualMiss);
 
   // ========== Trading panel ==========
-  proxyUrlInput.addEventListener('change', (e) => {
-    tradeProxyUrl = e.target.value.trim();
-    setTradeProxy(tradeProxyUrl);
-    updateTradeStatus();
-  });
+  function renderKeyStatus(msg, cls) {
+    if (!keyStatusEl) return;
+    const info = getTradingKeyInfo();
+    if (msg != null) {
+      keyStatusEl.textContent = msg;
+      keyStatusEl.className = 'key-status ' + (cls || '');
+      return;
+    }
+    if (info.hasKey && info.id) {
+      keyStatusEl.textContent = `Key loaded ✓ · ${info.id.slice(0, 8)}… — orders are signed in this browser.`;
+      keyStatusEl.className = 'key-status ok';
+    } else if (info.hasKey) {
+      keyStatusEl.textContent = 'Key file loaded — enter the API Key ID to enable live trading.';
+      keyStatusEl.className = 'key-status warn';
+    } else {
+      keyStatusEl.textContent = 'No key loaded — live trading off.';
+      keyStatusEl.className = 'key-status';
+    }
+    if (keyIdInput && info.id && !keyIdInput.value) keyIdInput.value = info.id;
+  }
+
+  async function handleKeyFile(file) {
+    if (!file) return;
+    try {
+      renderKeyStatus('Reading key…', 'warn');
+      const pem = await file.text();
+      const fromName = keyIdFromFilename(file.name);
+      if (fromName && keyIdInput && !keyIdInput.value.trim()) keyIdInput.value = fromName;
+      const id = (keyIdInput ? keyIdInput.value.trim() : '') || fromName;
+      await setTradingKey(id, pem);
+      renderKeyStatus();
+      updateTradeStatus();
+      if (!id) {
+        renderKeyStatus('Key file loaded — enter the API Key ID (e.g. e5ef2326-…) to enable live trading.', 'warn');
+      }
+    } catch (e) {
+      console.error('Key load failed', e);
+      renderKeyStatus('Key load failed: ' + e.message, 'bad');
+    }
+  }
+
+  if (keyFileInput) {
+    keyFileInput.addEventListener('change', (e) => handleKeyFile(e.target.files && e.target.files[0]));
+  }
+
+  if (keyIdInput) {
+    keyIdInput.addEventListener('change', async (e) => {
+      const id = e.target.value.trim();
+      const info = getTradingKeyInfo();
+      if (!info.hasKey) { renderKeyStatus(); return; }
+      try {
+        await setTradingKey(id, localStorageKeyPemFallback());
+        renderKeyStatus();
+        updateTradeStatus();
+      } catch (err) {
+        renderKeyStatus('Key error: ' + err.message, 'bad');
+      }
+    });
+  }
+
+  // Re-import helper: pull the stored PEM so changing the ID keeps the key.
+  function localStorageKeyPemFallback() {
+    try {
+      const raw = localStorage.getItem('kalshi_trade_key_v1');
+      return raw ? (JSON.parse(raw).pem || '') : '';
+    } catch (_) { return ''; }
+  }
+
+  if (keyVerifyBtn) {
+    keyVerifyBtn.addEventListener('click', async () => {
+      keyVerifyBtn.disabled = true;
+      const prev = keyVerifyBtn.textContent;
+      keyVerifyBtn.textContent = 'Checking…';
+      try {
+        const bal = await verifyTradingKey();
+        const cents = bal && bal.balance != null ? bal.balance : (bal && bal.portfolio_value != null ? bal.portfolio_value : null);
+        const money = cents != null ? `$${(Number(cents) / 100).toFixed(2)}` : 'ok';
+        renderKeyStatus(`Key verified ✓ — balance ${money}`, 'ok');
+      } catch (e) {
+        const hint = e.status === 401 ? ' — wrong Key ID or key file' : '';
+        renderKeyStatus(`Key check failed${hint}: ${e.message}`, 'bad');
+      } finally {
+        keyVerifyBtn.disabled = false;
+        keyVerifyBtn.textContent = prev;
+      }
+    });
+  }
+
+  if (keyForgetBtn) {
+    keyForgetBtn.addEventListener('click', () => {
+      clearTradingKey();
+      if (keyIdInput) keyIdInput.value = '';
+      if (keyFileInput) keyFileInput.value = '';
+      liveTrading = false;
+      if (liveModeInput) liveModeInput.checked = false;
+      if (paperModeInput) paperModeInput.checked = true;
+      renderKeyStatus();
+      updateTradeStatus();
+    });
+  }
 
   liveModeInput.addEventListener('change', (e) => {
     liveTrading = e.target.checked;
+    if (liveTrading && !getTradingKeyInfo().hasKey) {
+      liveTrading = false;
+      e.target.checked = false;
+      renderKeyStatus('Upload your Kalshi private key before enabling live trading.', 'bad');
+      alert('Upload your Kalshi API key file (and enter the Key ID) before enabling live trading.');
+    }
     if (liveTrading) paperModeInput.checked = false;
     updateTradeStatus();
   });
@@ -891,8 +1123,10 @@ import { scalpEngine } from './scalper.js?v=5';
   });
 
   function updateTradeStatus() {
-    const mode = liveTrading ? 'LIVE' : tradeProxyUrl ? 'PAPER (proxy set)' : 'PAPER (no proxy)';
-    tradeStatus.textContent = `Mode: ${mode} | ${tradeProxyUrl ? 'Proxy: ' + tradeProxyUrl : 'No proxy'}`;
+    const info = getTradingKeyInfo();
+    const keyStr = info.hasKey ? (info.id ? `Key ✓ ${info.id.slice(0, 8)}…` : 'Key ✓ (no ID)') : 'No key';
+    const mode = liveTrading ? 'LIVE' : 'PAPER';
+    tradeStatus.textContent = `${mode} | ${keyStr}`;
     tradeStatus.className = liveTrading ? 'trade-live' : 'trade-paper';
   }
 
@@ -941,16 +1175,22 @@ import { scalpEngine } from './scalper.js?v=5';
     }
 
     if (liveTrading) {
+      if (!getTradingKeyInfo().hasKey) {
+        alert('No Kalshi key loaded. Upload your private key file first.');
+        return;
+      }
       try {
         placeOrderBtn.disabled = true;
-        placeOrderBtn.textContent = 'Placing...';
-        const result = await placeOrderViaProxy({
+        placeOrderBtn.textContent = 'Placing…';
+        const result = await placeOrderLive({
           ticker: currentTicker,
           side,
           count,
           maxPriceCents,
         });
-        tradeStatus.textContent = `LIVE ORDER PLACED: ${JSON.stringify(result)}`;
+        const order = result && (result.order || result);
+        const oid = order && order.order_id ? ` ${order.order_id}` : '';
+        tradeStatus.textContent = `LIVE ORDER PLACED${oid}`;
         placeOrderBtn.textContent = 'Place Live Order';
         placeOrderBtn.disabled = false;
       } catch (e) {
@@ -1100,5 +1340,8 @@ import { scalpEngine } from './scalper.js?v=5';
   renderPredStats();
   renderPredLog();
   updateTradeStatus();
+  loadTradingKey()
+    .then(() => { renderKeyStatus(); updateTradeStatus(); })
+    .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored — upload it again.', 'bad'); });
 
 })();

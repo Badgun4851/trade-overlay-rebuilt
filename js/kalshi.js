@@ -1,24 +1,164 @@
 /**
- * Kalshi public market data client.
+ * Kalshi client.
  * Reads orderbooks and market info from Kalshi's public API — no auth key needed
  * for market data reads.
  *
- * Order placement goes through your LOCAL trade proxy (kalshi-trade-proxy.js)
- * so your RSA private key never touches the browser.
+ * Live orders sign requests in the browser with WebCrypto using the RSA private
+ * key file Kalshi gives you (`<key-id>.txt`). The signed request then goes
+ * through the Cloudflare edge relay (functions/api/kalshi/[[path]].js), because
+ * Kalshi rejects browser-origin requests. The key never leaves your browser and
+ * is never committed to the repo — it is kept in localStorage so you stay signed
+ * in between reloads.
  */
 
 // Kalshi rejects browser requests (CORS), so all reads go through the
 // edge relay defined in functions/api/kalshi/[[path]].js
 const KALSHI_BASES = ['/api/kalshi'];
 
+// Signature path prefix the relay forwards to (no host, no /api/kalshi).
+const KALSHI_SIGN_PREFIX = '/trade-api/v2';
+
+const KEY_STORE = 'kalshi_trade_key_v1';
+
 let goodBase = KALSHI_BASES[0];
 
-// Set this to your local proxy URL if running live trading
-// e.g. 'http://localhost:3333'
-let TRADE_PROXY_URL = '';
+// ========== Trading key (uploaded .txt / .pem) ==========
+// { id, pem, cryptoKey } — cryptoKey is a non-extractable CryptoKey.
+let tradeKey = { id: '', pem: '', cryptoKey: null };
 
-export function setTradeProxy(url) {
-  TRADE_PROXY_URL = url.replace(/\/$/, '');
+function b64ToBytes(b64) {
+  const clean = String(b64).replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToB64(bytes) {
+  let bin = '';
+  const arr = new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin);
+}
+
+// DER length encoding for the PKCS#8 wrapper below.
+function derLen(n) {
+  if (n < 0x80) return [n];
+  const out = [];
+  while (n > 0) { out.unshift(n & 0xff); n >>= 8; }
+  return [0x80 | out.length, ...out];
+}
+
+// Kalshi normally hands out PKCS#8 ("BEGIN PRIVATE KEY"). If someone supplies a
+// PKCS#1 ("BEGIN RSA PRIVATE KEY") file, wrap it in PKCS#8 so WebCrypto accepts it.
+function pemToPkcs8(pem) {
+  const body = String(pem);
+  if (/BEGIN RSA PRIVATE KEY/.test(body)) {
+    const pkcs1 = b64ToBytes(body);
+    const algId = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
+    const octet = [0x04, ...derLen(pkcs1.length), ...pkcs1];
+    const inner = [0x02, 0x01, 0x00, ...algId, ...octet];
+    return new Uint8Array([0x30, ...derLen(inner.length), ...inner]);
+  }
+  return b64ToBytes(body);
+}
+
+async function importTradeKey(pem) {
+  const pkcs8 = pemToPkcs8(pem);
+  return crypto.subtle.importKey(
+    'pkcs8',
+    pkcs8.buffer,
+    { name: 'RSA-PSS', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+}
+
+/** Restore a previously saved key (called once on startup). */
+export async function loadTradingKey() {
+  try {
+    const raw = localStorage.getItem(KEY_STORE);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved || !saved.pem) return null;
+    const cryptoKey = await importTradeKey(saved.pem);
+    tradeKey = { id: saved.id || '', pem: saved.pem, cryptoKey };
+    return { id: tradeKey.id };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Store + validate an uploaded key. `id` is the Kalshi API Key ID (the UUID that
+ * prefixes the .txt filename). Returns { id, keyBytes }.
+ */
+export async function setTradingKey(id, pem) {
+  const cleanId = String(id || '').trim();
+  const text = String(pem || '').trim();
+  if (!/BEGIN [A-Z ]*PRIVATE KEY/.test(text)) {
+    throw new Error('That file does not look like a PEM private key.');
+  }
+  const cryptoKey = await importTradeKey(text);
+  tradeKey = { id: cleanId, pem: text, cryptoKey };
+  localStorage.setItem(KEY_STORE, JSON.stringify({ id: cleanId, pem: text }));
+  return { id: cleanId };
+}
+
+export function clearTradingKey() {
+  tradeKey = { id: '', pem: '', cryptoKey: null };
+  try { localStorage.removeItem(KEY_STORE); } catch (_) {}
+}
+
+export function getTradingKeyInfo() {
+  return { id: tradeKey.id, hasKey: !!tradeKey.cryptoKey };
+}
+
+/** Derive the API Key ID from something like `e5ef2326-...-....txt`. */
+export function keyIdFromFilename(name) {
+  const m = String(name || '').match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  return m ? m[1] : '';
+}
+
+async function signedFetch(method, path, body) {
+  if (!tradeKey.cryptoKey) throw new Error('Upload your Kalshi private key first.');
+  if (!tradeKey.id) throw new Error('Enter your Kalshi API Key ID first.');
+
+  const ts = String(Math.floor(Date.now() / 1000));
+  const msg = new TextEncoder().encode(ts + method + KALSHI_SIGN_PREFIX + path);
+  const sig = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, tradeKey.cryptoKey, msg);
+
+  const headers = {
+    Accept: 'application/json',
+    'KALSHI-ACCESS-KEY': tradeKey.id,
+    'KALSHI-ACCESS-SIGNATURE': bytesToB64(sig),
+    'KALSHI-ACCESS-TIMESTAMP': ts,
+  };
+  if (body != null) headers['Content-Type'] = 'application/json';
+
+  const res = await fetch(`/api/kalshi${path}`, {
+    method,
+    headers,
+    body: body != null ? JSON.stringify(body) : undefined,
+    cache: 'no-store',
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+  if (!res.ok) {
+    const detail = data && (data.error || data.message)
+      ? (data.error || data.message) + (data.details ? ` — ${JSON.stringify(data.details)}` : '')
+      : String(text || res.status);
+    const err = new Error(`Kalshi HTTP ${res.status}: ${detail}`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+/** Signed GET — used to smoke-test the key (portfolio balance needs auth). */
+export async function verifyTradingKey() {
+  return signedFetch('GET', '/portfolio/balance');
 }
 
 async function kalshiGet(path) {
@@ -141,8 +281,10 @@ export async function fetchMarketDetails(ticker) {
 }
 
 /**
- * Place a limit order via your LOCAL trade proxy.
- * The proxy signs with your RSA key and forwards to Kalshi.
+ * Place a limit buy order, signed in the browser with the uploaded key and
+ * forwarded through the edge relay.
+ *
+ * Kalshi v2 takes side-specific price fields (`yes_price` / `no_price`) in cents.
  *
  * @param {Object} params
  * @param {string} params.ticker - Kalshi market ticker
@@ -151,33 +293,19 @@ export async function fetchMarketDetails(ticker) {
  * @param {number} params.maxPriceCents - limit price in cents (1-99)
  * @returns {Promise<Object>}
  */
-export async function placeOrderViaProxy({ ticker, side, count, maxPriceCents }) {
-  if (!TRADE_PROXY_URL) {
-    throw new Error('Trade proxy URL not set. Set TRADE_PROXY_URL to your local proxy.');
-  }
-
+export async function placeOrderLive({ ticker, side, count, maxPriceCents }) {
+  const px = Math.max(1, Math.min(99, Math.round(maxPriceCents)));
   const body = {
     ticker,
+    client_order_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)),
     action: 'buy',
     side,
     type: 'limit',
     count: Math.floor(count),
-    max_price: Math.floor(maxPriceCents),
-    exponent: -2,
+    time_in_force: 'gtc',
   };
-
-  const res = await fetch(`${TRADE_PROXY_URL}/trade`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Proxy HTTP ${res.status}: ${errText}`);
-  }
-
-  return res.json();
+  body[side === 'yes' ? 'yes_price' : 'no_price'] = px;
+  return signedFetch('POST', '/portfolio/orders', body);
 }
 
 export { kalshiGet };
