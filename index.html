@@ -4,15 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0e11" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="description" content="Kalshi 15m scalping overlay — orderbook, yes/no %, multiplier, dip alerts" />
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=14" />
+  <link rel="stylesheet" href="css/styles.css?v=15" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=19"></script>
+  <script type="module" src="js/app.js?v=20"></script>
 </head>
 <body>
   <div id="app">
@@ -54,7 +54,7 @@
               <div class="dropdown-item" data-zoom="3600">Last 1h</div>
             </div>
           </div>
-          <button id="account-btn" class="icon-btn" title="Sign in">◍</button>
+          <button id="account-btn" class="icon-btn account-btn" title="Sign in">◍</button>
           <button id="theme-btn" class="icon-btn" title="Toggle theme">◐</button>
         </div>
       </header>
@@ -140,7 +140,10 @@
     <div id="tab-scalp" class="tab-panel">
       <div class="scalp-panel">
         <div class="scalp-header">
-          <h2>Scalp Signals</h2>
+          <div class="scalp-header-row">
+            <h2>Scalp Signals</h2>
+            <button class="mini-btn account-btn" id="account-btn-scalp" type="button">Account</button>
+          </div>
           <p class="scalp-note">Dip watch when YES% drops to 25–30% in the first 3 minutes of a 15m window. New rules: watch 5–2% high-risk dips for steady resistance; no new bids in the last 4 minutes.</p>
         </div>
 
@@ -330,6 +333,7 @@
             <div class="admin-title">Admin</div>
             <button id="code-btn" class="mini-btn" type="button">Generate 365-day code</button>
             <code id="code-out" class="code-out hidden"></code>
+            <p class="admin-hint">If this admin still uses the default password, change it under “Change password” now.</p>
           </div>
 
           <button id="logout-btn" class="secondary-btn" type="button">Sign out</button>
