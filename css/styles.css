@@ -270,29 +270,57 @@ html, body {
   min-height: 0;
 }
 
-/* Prediction badge, anchored to the reference-price line */
-.pred-bulb {
+/* Prediction eye, anchored to the tip of the reference-price line */
+.pred-eye {
   position: absolute;
   z-index: 6;
-  transform: translate(-100%, -50%);
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
+  width: 96px;
+  height: 34px;
   pointer-events: none;
-  background: rgba(11, 14, 17, 0.85);
-  border: 1px solid rgba(240, 185, 11, 0.55);
-  color: #f0b90b;
-  font-variant-numeric: tabular-nums;
   transition: left 0.25s ease, top 0.25s ease;
 }
 
-.pred-bulb.up { color: #0ecb81; border-color: rgba(14, 203, 129, 0.5); }
-.pred-bulb.down { color: #f6465d; border-color: rgba(246, 70, 93, 0.5); }
-.pred-bulb.dip { box-shadow: 0 0 10px rgba(240, 185, 11, 0.55); }
-.pred-bulb.miss { border-color: rgba(246, 70, 93, 0.85); box-shadow: 0 0 12px rgba(246, 70, 93, 0.7); }
-.pred-bulb.hidden { display: none; }
+.pred-eye svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(var(--tilt, 0deg));
+  transform-origin: 100% 50%;
+  transition: transform 0.25s ease;
+}
+
+.pred-eye polygon {
+  fill-opacity: 1;
+  stroke: rgba(240, 185, 11, 0.7);
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.pred-eye.up polygon {
+  stroke: rgba(240, 185, 11, 0.85);
+}
+
+.pred-eye.down polygon {
+  stroke: rgba(240, 185, 11, 0.65);
+}
+
+.pred-eye-text {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  transform: translateY(-50%);
+  font-size: 11px;
+  font-weight: 800;
+  color: #f0b90b;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 4px rgba(11, 14, 17, 0.95), 0 0 8px rgba(11, 14, 17, 0.8);
+}
+
+.pred-eye.dip { filter: drop-shadow(0 0 6px rgba(240, 185, 11, 0.6)); }
+.pred-eye.miss polygon { stroke: rgba(246, 70, 93, 0.9); }
+.pred-eye.miss .pred-eye-text { color: #f6465d; }
+.pred-eye.hidden { display: none; }
 
 /* YES/NO pair alert, anchored between the blue and red lines */
 .pair-alert {
@@ -734,7 +762,7 @@ body.fullscreen #chart-container {
 
 .pred-row {
   display: grid;
-  grid-template-columns: 86px 1fr 76px 54px;
+  grid-template-columns: 74px 1fr 46px 68px 58px 66px;
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
@@ -752,7 +780,35 @@ body.fullscreen #chart-container {
   font-variant-numeric: tabular-nums;
 }
 
-.pred-call { color: #f0b90b; }
+.pred-call {
+  color: #f0b90b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pred-vote {
+  text-align: center;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 2px 0;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.pred-vote.true {
+  color: #0ecb81;
+  border-color: rgba(14, 203, 129, 0.5);
+  background: rgba(14, 203, 129, 0.08);
+}
+
+.pred-vote.false {
+  color: #f6465d;
+  border-color: rgba(246, 70, 93, 0.5);
+  background: rgba(246, 70, 93, 0.08);
+}
 
 .pred-move {
   color: var(--text-secondary);
@@ -760,10 +816,39 @@ body.fullscreen #chart-container {
   font-variant-numeric: tabular-nums;
 }
 
+.pred-paper {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.pred-paper.good { color: #0ecb81; }
+.pred-paper.bad { color: #f6465d; }
+
 .pred-res {
   text-align: right;
   font-weight: 600;
 }
+
+.pred-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.pred-chip {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.pred-chip.good { color: #0ecb81; border-color: rgba(14, 203, 129, 0.45); }
+.pred-chip.bad { color: #f6465d; border-color: rgba(246, 70, 93, 0.45); }
+.pred-chip.mid { color: #f0b90b; border-color: rgba(240, 185, 11, 0.45); }
 
 .pred-empty {
   padding: 16px;
@@ -894,6 +979,212 @@ body.fullscreen .scalp-panel {
 .tab-panel.active {
   display: flex;
 }
+
+/* Shared buttons */
+.secondary-btn,
+.mini-btn,
+.primary-btn {
+  cursor: pointer;
+  font-family: inherit;
+  border-radius: 6px;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.secondary-btn {
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.secondary-btn:hover { color: var(--text); border-color: var(--text-secondary); }
+.secondary-btn.active { color: var(--accent); border-color: rgba(240, 185, 11, 0.55); }
+
+.mini-btn {
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.mini-btn:hover { color: var(--text); border-color: var(--text-secondary); }
+
+.primary-btn {
+  width: 100%;
+  margin-top: 14px;
+  padding: 12px;
+  font-size: 14px;
+  font-weight: 700;
+  background: var(--accent);
+  color: #0b0e11;
+  border: 1px solid #e8b02e;
+}
+
+.primary-btn:hover { background: #f5bb2b; }
+.primary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Trading panel (scalp tab) */
+.trade-panel {
+  margin: 16px 0;
+  padding: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.trade-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.trade-header h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.trade-status {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.trade-status.trade-paper {
+  color: var(--accent);
+  border-color: rgba(240, 185, 11, 0.5);
+  background: rgba(240, 185, 11, 0.08);
+}
+
+.trade-status.trade-live {
+  color: var(--red);
+  border-color: rgba(246, 70, 93, 0.6);
+  background: rgba(246, 70, 93, 0.1);
+}
+
+.trade-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.form-group label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.form-group input[type="text"] {
+  padding: 9px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  outline: none;
+}
+
+.form-group input[type="text"]:focus { border-color: var(--accent); }
+
+.form-note {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.file-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.file-btn:hover { color: var(--text); border-color: var(--text-secondary); }
+
+.key-status {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.key-status.ok { color: var(--green); }
+.key-status.err { color: var(--red); }
+
+.env-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  background: rgba(246, 70, 93, 0.06);
+  border: 1px solid rgba(246, 70, 93, 0.28);
+  border-radius: 8px;
+}
+
+.trade-warning {
+  margin-top: 14px;
+  padding: 10px 12px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #f0b90b;
+  background: rgba(240, 185, 11, 0.06);
+  border: 1px solid rgba(240, 185, 11, 0.3);
+  border-radius: 8px;
+}
+
+/* Inline orderbook at the bottom of the chart tab */
+.ob-inline {
+  flex: 0 0 auto;
+  max-height: 34vh;
+  padding: 10px 12px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+
+.ob-inline .ob-header { margin-bottom: 8px; }
+.ob-inline .ob-header h2 { font-size: 13px; }
+.ob-inline .ob-books { gap: 12px; margin-bottom: 8px; }
+.ob-inline .ob-rows { max-height: 110px; }
+
+.support-link {
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.support-link:hover { color: var(--text); border-color: var(--text-secondary); }
 
 /* Safe area for notched phones */
 @supports (padding: max(0px)) {
