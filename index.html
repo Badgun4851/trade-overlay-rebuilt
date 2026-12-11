@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=15" />
+  <link rel="stylesheet" href="css/styles.css?v=16" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=20"></script>
+  <script type="module" src="js/app.js?v=21"></script>
 </head>
 <body>
   <div id="app">
@@ -321,6 +321,13 @@
             </label>
             <button id="redeem-btn" class="secondary-btn" type="button">Redeem</button>
           </div>
+
+          <details class="acct-details">
+            <summary>Contact support (ticket)</summary>
+            <textarea id="ticket-msg" class="ticket-msg" rows="3" placeholder="What happened? Include the page and time if you can."></textarea>
+            <button id="ticket-btn" class="mini-btn" type="button">Send ticket</button>
+            <div id="ticket-out" class="ticket-out hidden"></div>
+          </details>
 
           <details class="acct-details">
             <summary>Change password</summary>
