@@ -1,4 +1,4 @@
-import {
+﻿import {
   fetchOpenMarkets,
   fetchOrderbook,
   placeOrderLive,
@@ -10,18 +10,18 @@ import {
   verifyTradingKey,
 } from './kalshi.js?v=5';
 import { scalpEngine } from './scalper.js?v=5';
-import { initAuth } from './auth.js?v=1';
+import { initAuth } from './auth.js?v=2';
 
 /**
- * Kalshi Scalp Overlay — main application.
+ * Kalshi Scalp Overlay â€” main application.
  *
  * Kalshi = main scalping signal (YES% line chart, dip alerts, orderbook)
  * Coinbase = live reference price (WebSocket, shown alongside on chart)
  *
  * Tabs:
- *   Chart    — YES% line chart + Coinbase price reference + scalp dip alerts
- *   Orderbook — live YES/NO bid/ask ladder from Kalshi
- *   Scalp    — signal log with multipliers, P&L tracking, and order placement
+ *   Chart    â€” YES% line chart + Coinbase price reference + scalp dip alerts
+ *   Orderbook â€” live YES/NO bid/ask ladder from Kalshi
+ *   Scalp    â€” signal log with multipliers, P&L tracking, and order placement
  */
 
 (function () {
@@ -165,7 +165,7 @@ import { initAuth } from './auth.js?v=1';
       : (orderbook ? orderbook.yesPct() : null);
 
     // Simulated $1 "fake vote": buy the side the prediction voted for and settle
-    // it at 100 (win) or 0 (loss). This is paper only — no real order is sent.
+    // it at 100 (win) or 0 (loss). This is paper only â€” no real order is sent.
     let paper = null;
     if (hit != null && entryYesPct != null) {
       const px = vote ? entryYesPct : 100 - entryYesPct;
@@ -224,7 +224,7 @@ import { initAuth } from './auth.js?v=1';
     renderPredLog();
   }
 
-  // Manual correction: "that call was wrong" — stronger gradient step.
+  // Manual correction: "that call was wrong" â€” stronger gradient step.
   function logManualMiss() {
     if (predUp == null) return;
     const series = currentSeries;
@@ -264,13 +264,13 @@ import { initAuth } from './auth.js?v=1';
     if (!predStatsEl) return;
     const c = predCounts();
     if (!c.total) {
-      predStatsEl.textContent = 'Pred: —';
+      predStatsEl.textContent = 'Pred: â€”';
       predStatsEl.className = 'win-pred-score';
       return;
     }
-    predStatsEl.textContent = `Pred: ${c.rate}% · ${c.hits}/${c.total}`;
+    predStatsEl.textContent = `Pred: ${c.rate}% Â· ${c.hits}/${c.total}`;
     predStatsEl.className = 'win-pred-score ' + (c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid');
-    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Misses retrain the odds; click ↺ wrong to correct one manually.`;
+    predStatsEl.title = `${c.hits} correct Â· ${c.miss} wrong over ${c.total} scored calls. Misses retrain the odds; click â†º wrong to correct one manually.`;
   }
 
   function renderPredSummary() {
@@ -282,12 +282,12 @@ import { initAuth } from './auth.js?v=1';
     }
     const paperCls = c.paper > 0 ? 'good' : c.paper < 0 ? 'bad' : '';
     const paperStr = c.paperBets
-      ? `${c.paper > 0 ? '+' : c.paper < 0 ? '−' : ''}$${Math.abs(c.paper).toFixed(2)}`
-      : '—';
+      ? `${c.paper > 0 ? '+' : c.paper < 0 ? 'âˆ’' : ''}$${Math.abs(c.paper).toFixed(2)}`
+      : 'â€”';
     predSummaryEl.innerHTML = `
       <span class="pred-chip">${c.total} calls</span>
-      <span class="pred-chip good">✓ ${c.hits} correct</span>
-      <span class="pred-chip bad">✗ ${c.miss} wrong</span>
+      <span class="pred-chip good">âœ“ ${c.hits} correct</span>
+      <span class="pred-chip bad">âœ— ${c.miss} wrong</span>
       <span class="pred-chip ${c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid'}">${c.rate}% hit rate</span>
       <span class="pred-chip ${paperCls}" title="Simulated $1 bet on every scored call, settled at 100 or 0. Paper only.">paper ${paperStr}</span>
     `;
@@ -298,27 +298,27 @@ import { initAuth } from './auth.js?v=1';
     renderPredSummary();
     const rows = predModel.log.slice(0, 12);
     if (!rows.length) {
-      predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>';
+      predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet â€” each prediction is checked 30s later.</div>';
       return;
     }
     predLogEl.innerHTML = rows.map(r => {
       const time = new Date(r.t).toLocaleTimeString();
-      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong' : '—';
+      const result = r.hit === true ? 'âœ“ correct' : r.hit === false ? 'âœ— wrong' : 'â€”';
       const move = r.movePct != null
         ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
-        : (r.manual ? 'manual' : '—');
+        : (r.manual ? 'manual' : 'â€”');
       const start = r.start != null ? r.start : r.pct;
       const vote = typeof r.vote === 'boolean' ? r.vote : (r.dir ? r.dir === 'spike' : null);
-      const voteLabel = vote == null ? '—' : vote ? 'TRUE' : 'FALSE';
+      const voteLabel = vote == null ? 'â€”' : vote ? 'TRUE' : 'FALSE';
       const voteCls = vote == null ? 'none' : vote ? 'true' : 'false';
       const paper = r.paper && isFinite(r.paper.pnl)
-        ? `${r.paper.pnl > 0 ? '+' : r.paper.pnl < 0 ? '−' : ''}$${Math.abs(r.paper.pnl).toFixed(2)}`
-        : '—';
+        ? `${r.paper.pnl > 0 ? '+' : r.paper.pnl < 0 ? 'âˆ’' : ''}$${Math.abs(r.paper.pnl).toFixed(2)}`
+        : 'â€”';
       const paperCls = r.paper && r.paper.pnl > 0 ? 'good' : r.paper && r.paper.pnl < 0 ? 'bad' : '';
       return `
         <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}">
           <span class="pred-time">${time}</span>
-          <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir}</span>
+          <span class="pred-call" title="Starting vote when the call was made">ðŸ’¡ ${start}% ${r.dir}</span>
           <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
           <span class="pred-move">${move}</span>
           <span class="pred-paper ${paperCls}">${paper}</span>
@@ -390,7 +390,7 @@ import { initAuth } from './auth.js?v=1';
       priceScaleId: 'left',
     });
 
-    // Kalshi settlement target (left scale, asset price) — dashed yellow
+    // Kalshi settlement target (left scale, asset price) â€” dashed yellow
     targetLine = chart.addLineSeries({
       color: '#f0b90b',
       lineWidth: 1,
@@ -453,7 +453,7 @@ import { initAuth } from './auth.js?v=1';
           </defs>
           <polygon points="100,12 100,20 0,0 0,32" fill="url(#predBeamFade)"></polygon>
         </svg>
-        <span class="pred-eye-text">—</span>
+        <span class="pred-eye-text">â€”</span>
       `;
       chartContainer.appendChild(eye);
     }
@@ -485,7 +485,7 @@ import { initAuth } from './auth.js?v=1';
     const np = ob.noPct();
     if (yp == null || np == null) {
       el.classList.add('hidden');
-      if (pairGapEl) { pairGapEl.textContent = 'Gap: —'; pairGapEl.className = 'win-gap'; }
+      if (pairGapEl) { pairGapEl.textContent = 'Gap: â€”'; pairGapEl.className = 'win-gap'; }
       return;
     }
 
@@ -503,16 +503,16 @@ import { initAuth } from './auth.js?v=1';
     else pairState = 'none';
 
     if (pairGapEl) {
-      pairGapEl.textContent = `Gap: ${gap.toFixed(1)} pts · ${isFinite(ratio) ? ratio.toFixed(2) : '∞'}×`;
+      pairGapEl.textContent = `Gap: ${gap.toFixed(1)} pts Â· ${isFinite(ratio) ? ratio.toFixed(2) : 'âˆž'}Ã—`;
       pairGapEl.className = 'win-gap ' + (pairState === 'collide' ? 'near' : pairState === 'split' ? 'wide' : '');
-      pairGapEl.title = 'YES/NO distance. "Near cross" = gap ≤ 8 pts; "wide" = one side is ≥ 1.5× the other (60/40).';
+      pairGapEl.title = 'YES/NO distance. "Near cross" = gap â‰¤ 8 pts; "wide" = one side is â‰¥ 1.5Ã— the other (60/40).';
     }
 
     if (pairState === 'none') { el.classList.add('hidden'); return; }
 
     el.textContent = pairState === 'collide'
-      ? `⚡ ${Math.round(hi)}/${Math.round(lo)} · near cross`
-      : `${pairState === 'split' ? '↔' : '→'} ${Math.round(hi)}/${Math.round(lo)} · ${ratio.toFixed(2)}×`;
+      ? `âš¡ ${Math.round(hi)}/${Math.round(lo)} Â· near cross`
+      : `${pairState === 'split' ? 'â†”' : 'â†’'} ${Math.round(hi)}/${Math.round(lo)} Â· ${ratio.toFixed(2)}Ã—`;
     el.className = 'pair-alert ' + pairState;
 
     const ly = yesLine.priceToCoordinate(yp);
@@ -572,7 +572,7 @@ import { initAuth } from './auth.js?v=1';
     const yesPct = ob.yesPct();
     if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
     if (Date.now() < lastMissUntil) el.classList.add('miss');
-    el.title = `${pct}% ${up ? 'spike' : 'drop'} · order book top 5: ${Math.round(bidVol)} YES bids vs ${Math.round(askVol)} YES asks — ${Math.round(imbalance * 100)}% imbalance`;
+    el.title = `${pct}% ${up ? 'spike' : 'drop'} Â· order book top 5: ${Math.round(bidVol)} YES bids vs ${Math.round(askVol)} YES asks â€” ${Math.round(imbalance * 100)}% imbalance`;
 
     const y = binanceLine.priceToCoordinate(binancePrice);
     if (y == null) { el.classList.add('hidden'); return; }
@@ -581,7 +581,7 @@ import { initAuth } from './auth.js?v=1';
     let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
     if (x == null) x = chartContainer.clientWidth - 80;
 
-    // Tilt the eye along the green line's recent slope (clamped to ±38°)
+    // Tilt the eye along the green line's recent slope (clamped to Â±38Â°)
     let tilt = 0;
     if (binancePrices.length > 6 && last) {
       const prev = binancePrices[Math.max(0, binancePrices.length - 8)];
@@ -626,7 +626,7 @@ import { initAuth } from './auth.js?v=1';
   // Kalshi's 15m crypto markets settle on CF Benchmarks' Real Time Index
   // (BRTI for BTC, ETHUSDRTI, SOLUSDRTI): the simple average of the 60
   // one-second prints before the close. The licensed real-time index has no
-  // public feed, but it is built from a basket of major exchanges — so we
+  // public feed, but it is built from a basket of major exchanges â€” so we
   // average Coinbase + Kraken + Bitstamp and keep a rolling 60-second average
   // that mirrors the settlement calculation.
   const REF_FEEDS = {
@@ -739,7 +739,7 @@ import { initAuth } from './auth.js?v=1';
     binancePrices = [];
 
     const cfg = REF_FEEDS[productId];
-    binancePriceEl.textContent = (cfg ? cfg.label : 'REF') + ' —';
+    binancePriceEl.textContent = (cfg ? cfg.label : 'REF') + ' â€”';
     if (!cfg) return;
 
     // Coinbase Exchange (public ticker)
@@ -770,7 +770,7 @@ import { initAuth } from './auth.js?v=1';
 
   function renderTargetLine() {
     if (!windowInfo || windowInfo.target == null) {
-      windowTargetEl.textContent = 'Target: —';
+      windowTargetEl.textContent = 'Target: â€”';
       windowTargetEl.className = 'win-target';
       return;
     }
@@ -779,8 +779,8 @@ import { initAuth } from './auth.js?v=1';
     const avg = refAverage60();
     if (avg != null) {
       const diff = avg - windowInfo.target;
-      const sign = diff >= 0 ? '+' : '−';
-      text += ` · 60s ${sign}$${Math.abs(diff).toFixed(2)}`;
+      const sign = diff >= 0 ? '+' : 'âˆ’';
+      text += ` Â· 60s ${sign}$${Math.abs(diff).toFixed(2)}`;
       windowTargetEl.className = 'win-target ' + (diff >= 0 ? 'up' : 'down');
     } else {
       windowTargetEl.className = 'win-target';
@@ -854,14 +854,14 @@ import { initAuth } from './auth.js?v=1';
       const yesPct = ob.yesPct();
       const noPct = ob.noPct();
 
-      yesPctEl.textContent = yesPct != null ? yesPct.toFixed(1) : '—';
-      noPctEl.textContent = noPct != null ? noPct.toFixed(1) : '—';
+      yesPctEl.textContent = yesPct != null ? yesPct.toFixed(1) : 'â€”';
+      noPctEl.textContent = noPct != null ? noPct.toFixed(1) : 'â€”';
       yesPctEl.className = 'kp yes' + (yesPct != null && yesPct < 35 ? ' alert' : '');
       noPctEl.className = 'kp no' + (noPct != null && noPct < 35 ? ' alert' : '');
 
       // Payout multiplier: a contract priced at p cents pays 100 -> 100/p.
-      yesMultEl.textContent = yesPct != null && yesPct > 0 ? '×' + (100 / yesPct).toFixed(2) : '—';
-      noMultEl.textContent = noPct != null && noPct > 0 ? '×' + (100 / noPct).toFixed(2) : '—';
+      yesMultEl.textContent = yesPct != null && yesPct > 0 ? 'Ã—' + (100 / yesPct).toFixed(2) : 'â€”';
+      noMultEl.textContent = noPct != null && noPct > 0 ? 'Ã—' + (100 / noPct).toFixed(2) : 'â€”';
 
       // YES% / NO% chart points (right scale)
       const nowSec = Math.floor(Date.now() / 1000);
@@ -892,7 +892,7 @@ import { initAuth } from './auth.js?v=1';
         windowTimerEl.textContent = `Window: ${mins}m ${secs}s left`;
 
         const inWindow = yesPrices.filter(p => p.time * 1000 >= windowInfo.startMs);
-        const low = inWindow.length ? Math.min(...inWindow.map(p => p.value)).toFixed(1) : '—';
+        const low = inWindow.length ? Math.min(...inWindow.map(p => p.value)).toFixed(1) : 'â€”';
         windowDipEl.textContent = `Dip: ${low}%`;
       }
 
@@ -921,7 +921,7 @@ import { initAuth } from './auth.js?v=1';
   }
 
   function setStatus(online, label) {
-    connectionStatus.textContent = (online ? '● ' : '● ') + (label || (online ? 'Live' : 'Offline'));
+    connectionStatus.textContent = (online ? 'â— ' : 'â— ') + (label || (online ? 'Live' : 'Offline'));
     connectionStatus.className = 'status ' + (online ? 'online' : 'offline');
   }
 
@@ -931,7 +931,7 @@ import { initAuth } from './auth.js?v=1';
     (ob.yesBids || []).slice(0, 8).forEach(l => {
       obYesBids.insertAdjacentHTML('beforeend', `
         <div class="ob-row bid">
-          <span class="price">${l.price.toFixed(1)}¢</span>
+          <span class="price">${l.price.toFixed(1)}Â¢</span>
           <span class="size">${l.size}</span>
           <div class="ob-bar" style="width:${Math.min(100, (l.size / Math.max(1, ob.yesBids[0]?.size || 1)) * 100)}%"></div>
         </div>
@@ -943,24 +943,24 @@ import { initAuth } from './auth.js?v=1';
       const yesAsk = 100 - l.price;
       obYesAsks.insertAdjacentHTML('beforeend', `
         <div class="ob-row ask">
-          <span class="price">${yesAsk.toFixed(1)}¢</span>
+          <span class="price">${yesAsk.toFixed(1)}Â¢</span>
           <span class="size">${l.size}</span>
           <div class="ob-bar ask" style="width:${Math.min(100, (l.size / Math.max(1, ob.noBids[0]?.size || 1)) * 100)}%"></div>
         </div>
       `);
     });
 
-    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + '¢' : '—';
-    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + '¢' : '—';
-    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + '¢' : '—';
-    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + '¢' : '—';
+    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + 'Â¢' : 'â€”';
+    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + 'Â¢' : 'â€”';
+    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + 'Â¢' : 'â€”';
+    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + 'Â¢' : 'â€”';
   }
 
   // ========== Scalp signals ==========
   function showScalpBanner(signal) {
     scalpBanner.classList.remove('hidden');
     scalpTitle.textContent = signal.type + ' Signal';
-    scalpDetail.textContent = `YES hit ${signal.entryPct}% at ${signal.minutesIntoWindow}min into window — double dip zone`;
+    scalpDetail.textContent = `YES hit ${signal.entryPct}% at ${signal.minutesIntoWindow}min into window â€” double dip zone`;
   }
 
   scalpDismiss.addEventListener('click', () => {
@@ -977,14 +977,14 @@ import { initAuth } from './auth.js?v=1';
     scalpList.innerHTML = sigs.map(s => {
       const cls = s.status === 'hit-target' ? 'hit' : s.status === 'stopped' ? 'stopped' : 'active';
       const multNum = Number(s.multiplier);
-      const mult = s.multiplier != null && isFinite(multNum) ? '×' + multNum.toFixed(2) : '—';
-      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + '¢' : '—';
+      const mult = s.multiplier != null && isFinite(multNum) ? 'Ã—' + multNum.toFixed(2) : 'â€”';
+      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + 'Â¢' : 'â€”';
       const time = new Date(s.entryTime).toLocaleTimeString();
       return `
         <div class="scalp-item ${cls}">
           <div class="scalp-main">
             <div class="scalp-type">${s.type}</div>
-            <div class="scalp-meta">${time} · ${s.ticker} · ${s.minutesIntoWindow}min in</div>
+            <div class="scalp-meta">${time} Â· ${s.ticker} Â· ${s.minutesIntoWindow}min in</div>
           </div>
           <div class="scalp-stats">
             <div class="stat"><span>Entry</span><span class="val">${s.entryPct.toFixed(1)}%</span></div>
@@ -1013,13 +1013,13 @@ import { initAuth } from './auth.js?v=1';
       return;
     }
     if (info.hasKey && info.id) {
-      keyStatusEl.textContent = `Key loaded ✓ · ${info.id.slice(0, 8)}… — orders are signed in this browser.`;
+      keyStatusEl.textContent = `Key loaded âœ“ Â· ${info.id.slice(0, 8)}â€¦ â€” orders are signed in this browser.`;
       keyStatusEl.className = 'key-status ok';
     } else if (info.hasKey) {
-      keyStatusEl.textContent = 'Key file loaded — enter the API Key ID to enable live trading.';
+      keyStatusEl.textContent = 'Key file loaded â€” enter the API Key ID to enable live trading.';
       keyStatusEl.className = 'key-status warn';
     } else {
-      keyStatusEl.textContent = 'No key loaded — live trading off.';
+      keyStatusEl.textContent = 'No key loaded â€” live trading off.';
       keyStatusEl.className = 'key-status';
     }
     if (keyIdInput && info.id && !keyIdInput.value) keyIdInput.value = info.id;
@@ -1028,7 +1028,7 @@ import { initAuth } from './auth.js?v=1';
   async function handleKeyFile(file) {
     if (!file) return;
     try {
-      renderKeyStatus('Reading key…', 'warn');
+      renderKeyStatus('Reading keyâ€¦', 'warn');
       const pem = await file.text();
       const fromName = keyIdFromFilename(file.name);
       if (fromName && keyIdInput && !keyIdInput.value.trim()) keyIdInput.value = fromName;
@@ -1037,7 +1037,7 @@ import { initAuth } from './auth.js?v=1';
       renderKeyStatus();
       updateTradeStatus();
       if (!id) {
-        renderKeyStatus('Key file loaded — enter the API Key ID (e.g. e5ef2326-…) to enable live trading.', 'warn');
+        renderKeyStatus('Key file loaded â€” enter the API Key ID (e.g. e5ef2326-â€¦) to enable live trading.', 'warn');
       }
     } catch (e) {
       console.error('Key load failed', e);
@@ -1076,14 +1076,14 @@ import { initAuth } from './auth.js?v=1';
     keyVerifyBtn.addEventListener('click', async () => {
       keyVerifyBtn.disabled = true;
       const prev = keyVerifyBtn.textContent;
-      keyVerifyBtn.textContent = 'Checking…';
+      keyVerifyBtn.textContent = 'Checkingâ€¦';
       try {
         const bal = await verifyTradingKey();
         const cents = bal && bal.balance != null ? bal.balance : (bal && bal.portfolio_value != null ? bal.portfolio_value : null);
         const money = cents != null ? `$${(Number(cents) / 100).toFixed(2)}` : 'ok';
-        renderKeyStatus(`Key verified ✓ — balance ${money}`, 'ok');
+        renderKeyStatus(`Key verified âœ“ â€” balance ${money}`, 'ok');
       } catch (e) {
-        const hint = e.status === 401 ? ' — wrong Key ID or key file' : '';
+        const hint = e.status === 401 ? ' â€” wrong Key ID or key file' : '';
         renderKeyStatus(`Key check failed${hint}: ${e.message}`, 'bad');
       } finally {
         keyVerifyBtn.disabled = false;
@@ -1125,7 +1125,7 @@ import { initAuth } from './auth.js?v=1';
 
   function updateTradeStatus() {
     const info = getTradingKeyInfo();
-    const keyStr = info.hasKey ? (info.id ? `Key ✓ ${info.id.slice(0, 8)}…` : 'Key ✓ (no ID)') : 'No key';
+    const keyStr = info.hasKey ? (info.id ? `Key âœ“ ${info.id.slice(0, 8)}â€¦` : 'Key âœ“ (no ID)') : 'No key';
     const mode = liveTrading ? 'LIVE' : 'PAPER';
     tradeStatus.textContent = `${mode} | ${keyStr}`;
     tradeStatus.className = liveTrading ? 'trade-live' : 'trade-paper';
@@ -1162,8 +1162,8 @@ import { initAuth } from './auth.js?v=1';
     }
 
     const confirmMsg = liveTrading
-      ? `PLACE LIVE ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`
-      : `PAPER ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}`;
+      ? `PLACE LIVE ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}Â¢\nAmount: $${amount}\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`
+      : `PAPER ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}Â¢\nAmount: $${amount}\nMarket: ${currentTicker}`;
 
     if (liveTrading) {
       const resp = prompt(confirmMsg);
@@ -1182,7 +1182,7 @@ import { initAuth } from './auth.js?v=1';
       }
       try {
         placeOrderBtn.disabled = true;
-        placeOrderBtn.textContent = 'Placing…';
+        placeOrderBtn.textContent = 'Placingâ€¦';
         const result = await placeOrderLive({
           ticker: currentTicker,
           side,
@@ -1201,7 +1201,7 @@ import { initAuth } from './auth.js?v=1';
         placeOrderBtn.disabled = false;
       }
     } else {
-      tradeStatus.textContent = `Paper order logged: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}¢`;
+      tradeStatus.textContent = `Paper order logged: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}Â¢`;
     }
   }
 
@@ -1344,6 +1344,6 @@ import { initAuth } from './auth.js?v=1';
   initAuth().catch((e) => console.error('Auth init failed', e));
   loadTradingKey()
     .then(() => { renderKeyStatus(); updateTradeStatus(); })
-    .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored — upload it again.', 'bad'); });
+    .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored â€” upload it again.', 'bad'); });
 
 })();
