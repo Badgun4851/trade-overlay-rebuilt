@@ -270,57 +270,36 @@ html, body {
   min-height: 0;
 }
 
-/* Prediction eye, anchored to the tip of the reference-price line */
-.pred-eye {
+/* Prediction badge, anchored to the tip of the reference-price line */
+.pred-bulb {
   position: absolute;
   z-index: 6;
-  width: 96px;
-  height: 34px;
-  pointer-events: none;
-  transition: left 0.25s ease, top 0.25s ease;
-}
-
-.pred-eye svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  transform: rotate(var(--tilt, 0deg));
-  transform-origin: 100% 50%;
-  transition: transform 0.25s ease;
-}
-
-.pred-eye polygon {
-  fill-opacity: 1;
-  stroke: rgba(240, 185, 11, 0.7);
-  stroke-width: 1.2;
-  vector-effect: non-scaling-stroke;
-}
-
-.pred-eye.up polygon {
-  stroke: rgba(240, 185, 11, 0.85);
-}
-
-.pred-eye.down polygon {
-  stroke: rgba(240, 185, 11, 0.65);
-}
-
-.pred-eye-text {
-  position: absolute;
-  top: 50%;
-  left: 10px;
-  transform: translateY(-50%);
+  transform: translate(-100%, -50%);
+  padding: 3px 8px;
+  border-radius: 999px;
   font-size: 11px;
-  font-weight: 800;
-  color: #f0b90b;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 0 4px rgba(11, 14, 17, 0.95), 0 0 8px rgba(11, 14, 17, 0.8);
+  text-shadow: 0 0 4px rgba(11, 14, 17, 0.95);
+  transition: left 0.15s ease, top 0.15s ease;
 }
-
-.pred-eye.dip { filter: drop-shadow(0 0 6px rgba(240, 185, 11, 0.6)); }
-.pred-eye.miss polygon { stroke: rgba(246, 70, 93, 0.9); }
-.pred-eye.miss .pred-eye-text { color: #f6465d; }
-.pred-eye.hidden { display: none; }
+.pred-bulb.up {
+  color: #0ecb81;
+  background: rgba(14, 203, 129, 0.18);
+  border: 1px solid rgba(14, 203, 129, 0.7);
+  box-shadow: 0 0 10px rgba(14, 203, 129, 0.22);
+}
+.pred-bulb.down {
+  color: #f6465d;
+  background: rgba(246, 70, 93, 0.18);
+  border: 1px solid rgba(246, 70, 93, 0.7);
+  box-shadow: 0 0 10px rgba(246, 70, 93, 0.22);
+}
+.pred-bulb.dip { color: #f0b90b; border-color: #f0b90b; box-shadow: 0 0 10px rgba(240, 185, 11, 0.35); }
+.pred-bulb.miss { color: #f6465d; border-color: #f6465d; box-shadow: 0 0 10px rgba(246, 70, 93, 0.35); }
+.pred-bulb.hidden { display: none; }
 
 /* YES/NO pair alert, anchored between the blue and red lines */
 .pair-alert {
