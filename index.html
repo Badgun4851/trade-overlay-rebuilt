@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=13" />
+  <link rel="stylesheet" href="css/styles.css?v=14" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=18"></script>
+  <script type="module" src="js/app.js?v=19"></script>
 </head>
 <body>
   <div id="app">
@@ -54,6 +54,7 @@
               <div class="dropdown-item" data-zoom="3600">Last 1h</div>
             </div>
           </div>
+          <button id="account-btn" class="icon-btn" title="Sign in">◍</button>
           <button id="theme-btn" class="icon-btn" title="Toggle theme">◐</button>
         </div>
       </header>
@@ -235,6 +236,110 @@
           <div id="pred-log" class="pred-log">
             <div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== AUTH / ACCOUNT ==================== -->
+    <div id="auth-modal" class="auth-modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <div class="auth-card">
+        <button id="auth-close" class="auth-close" type="button" aria-label="Close">×</button>
+
+        <div class="auth-brand">
+          <div class="auth-mark">◍</div>
+          <div>
+            <h2 id="auth-title">Kalshi Scalp Overlay</h2>
+            <p class="auth-sub">Chart stays free. Scalp + Trade needs an account with active access.</p>
+          </div>
+        </div>
+
+        <div id="auth-tabs" class="auth-tabs">
+          <button class="auth-tab active" type="button" data-auth-tab="login">Sign in</button>
+          <button class="auth-tab" type="button" data-auth-tab="register">Create account</button>
+        </div>
+
+        <form id="auth-login-form" class="auth-form" autocomplete="on">
+          <label class="auth-field">
+            <span>Username</span>
+            <input id="login-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <label class="auth-field">
+            <span>Password</span>
+            <input id="login-pass" name="password" type="password" autocomplete="current-password" required />
+          </label>
+          <button id="login-btn" class="primary-btn" type="submit">Sign in</button>
+        </form>
+
+        <form id="auth-register-form" class="auth-form hidden" autocomplete="on">
+          <label class="auth-field">
+            <span>Username</span>
+            <input id="reg-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <label class="auth-field">
+            <span>Email</span>
+            <input id="reg-email" name="email" type="email" autocomplete="email" spellcheck="false" required />
+          </label>
+          <label class="auth-field">
+            <span>Password</span>
+            <input id="reg-pass" name="password" type="password" autocomplete="new-password" minlength="8" required />
+          </label>
+          <button id="reg-btn" class="primary-btn" type="submit">Create account</button>
+          <p class="auth-fine">Password is stored only as a salted PBKDF2 hash — never in plain text. Email is used for support and receipts.</p>
+        </form>
+
+        <div id="auth-account" class="auth-account hidden">
+          <div class="acct-head">
+            <div>
+              <div id="acct-who" class="acct-who">—</div>
+              <div id="acct-email" class="acct-email"></div>
+            </div>
+            <div id="acct-status" class="acct-status">—</div>
+          </div>
+          <div id="acct-network" class="acct-network"></div>
+
+          <div id="acct-pay" class="acct-pay">
+            <div class="pay-title">Unlock Scalp + Trade</div>
+            <div class="pay-price">$20 <span>/ 12 months · one payment</span></div>
+            <ul class="pay-list">
+              <li>Live scalp signals, orderbook and trade panel</li>
+              <li>Prediction journal with $1 paper votes</li>
+              <li>Cancel-free: access simply runs out</li>
+            </ul>
+            <a class="pay-btn"
+               href="https://www.paypal.com/cgi-bin/webscr?cmd=_donations&amp;business=robbab4851%40gmail.com&amp;item_name=Kalshi%20Scalp%20Overlay%20-%2012%20months&amp;currency_code=USD&amp;no_shipping=1&amp;no_note=1&amp;amount=20.00"
+               target="_blank" rel="noopener noreferrer">Pay $20 with PayPal</a>
+            <div class="pay-note">After paying, support sends a one-time access code. Card payments can be added later without changing your account.</div>
+          </div>
+
+          <div class="acct-redeem">
+            <label class="auth-field">
+              <span>Access code</span>
+              <input id="redeem-code" placeholder="XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" />
+            </label>
+            <button id="redeem-btn" class="secondary-btn" type="button">Redeem</button>
+          </div>
+
+          <details class="acct-details">
+            <summary>Change password</summary>
+            <label class="auth-field"><span>Current</span><input id="pw-current" type="password" autocomplete="current-password" /></label>
+            <label class="auth-field"><span>New (8+ chars)</span><input id="pw-next" type="password" autocomplete="new-password" /></label>
+            <button id="pw-btn" class="mini-btn" type="button">Update password</button>
+          </details>
+
+          <div id="acct-admin" class="acct-admin hidden">
+            <div class="admin-title">Admin</div>
+            <button id="code-btn" class="mini-btn" type="button">Generate 365-day code</button>
+            <code id="code-out" class="code-out hidden"></code>
+          </div>
+
+          <button id="logout-btn" class="secondary-btn" type="button">Sign out</button>
+        </div>
+
+        <div id="auth-msg" class="auth-msg hidden"></div>
+
+        <div class="auth-foot">
+          <button class="support-link auth-support" type="button" data-open-support>Email support</button>
+          <span class="auth-price-tag">$20 / 12 mo</span>
         </div>
       </div>
     </div>
