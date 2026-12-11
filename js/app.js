@@ -10,6 +10,7 @@ import {
   verifyTradingKey,
 } from './kalshi.js?v=5';
 import { scalpEngine } from './scalper.js?v=5';
+import { initAuth } from './auth.js?v=1';
 
 /**
  * Kalshi Scalp Overlay — main application.
@@ -1340,6 +1341,7 @@ import { scalpEngine } from './scalper.js?v=5';
   renderPredStats();
   renderPredLog();
   updateTradeStatus();
+  initAuth().catch((e) => console.error('Auth init failed', e));
   loadTradingKey()
     .then(() => { renderKeyStatus(); updateTradeStatus(); })
     .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored — upload it again.', 'bad'); });
