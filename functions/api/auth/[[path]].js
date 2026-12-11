@@ -458,6 +458,46 @@ async function adminUsers(request, env) {
   return json({ ok: true, count: out.length, users: out });
 }
 
+/**
+ * Remove an account on request: user record, email keylog, and its entry in
+ * every IP record. Live sessions stop working immediately because sessions
+ * resolve through the user record.
+ */
+async function adminPurge(request, env) {
+  const ctx = await sessionUser(request, env);
+  if (!ctx || !ctx.user.isAdmin) return fail('Admin only.', 403);
+  const body = await readJson(request);
+  const username = String(body.username || '').trim();
+  if (!usernameOk(username)) return fail('Invalid username.');
+  if (username.toLowerCase() === 'admin' && ctx.user.username.toLowerCase() === 'admin') {
+    return fail('Refusing to delete the admin account you are signed in as.', 400);
+  }
+
+  const user = await getUser(env, username);
+  if (!user) return fail('No such user.', 404);
+
+  if (user.email) await env.VAULT.delete(KEY.email(user.email)).catch(() => null);
+  await env.VAULT.delete(KEY.user(username));
+
+  let updated = 0;
+  let cursor;
+  do {
+    const page = await env.VAULT.list({ prefix: 'ip:', cursor, limit: 1000 });
+    for (const k of page.keys) {
+      const rec = await env.VAULT.get(k.name, { type: 'json' });
+      if (!rec || !Array.isArray(rec.accounts)) continue;
+      if (!rec.accounts.includes(username)) continue;
+      rec.accounts = rec.accounts.filter((u) => u !== username);
+      rec.count = rec.accounts.length;
+      await env.VAULT.put(k.name, JSON.stringify(rec));
+      updated++;
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+
+  return json({ ok: true, purged: username, ipRecordsUpdated: updated });
+}
+
 async function support(request, env) {
   const body = await readJson(request);
   const message = String(body.message || '').trim();
@@ -500,6 +540,7 @@ export async function onRequest(context) {
     if (action === 'grant' && method === 'POST') return await adminGrant(request, env);
     if (action === 'code' && method === 'POST') return await adminCode(request, env);
     if (action === 'users' && method === 'GET') return await adminUsers(request, env);
+    if (action === 'purge' && method === 'POST') return await adminPurge(request, env);
     if (action === 'support' && method === 'POST') return await support(request, env);
     return fail('Unknown auth route.', 404);
   } catch (e) {
