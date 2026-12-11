@@ -1,6 +1,6 @@
-/**
+﻿/**
  * Accounts, sessions, paid access, IP limits, support tickets.
- * Cloudflare Pages Function — KV namespace bound as VAULT.
+ * Cloudflare Pages Function â€” KV namespace bound as VAULT.
  *
  * Routes (all JSON):
  *   POST /api/auth/register  {username, password, email}
@@ -15,7 +15,7 @@
  *   POST /api/auth/support   {message, email, username}
  *
  * Auth: Authorization: Bearer <session token>
- * Passwords: PBKDF2-SHA256, 210,000 iterations, per-user random salt.
+ * Passwords: PBKDF2-SHA256, 100,000 iterations (platform cap), per-user random salt.
  * Nothing here stores a plaintext password.
  */
 
@@ -30,7 +30,7 @@ const KEY = {
 };
 
 const SESSION_TTL = 60 * 60 * 24 * 30;      // 30 days
-const PBKDF2_ITERS = 210000;
+const PBKDF2_ITERS = 100000; // Cloudflare WebCrypto caps PBKDF2 at 100k
 const MAX_ACCOUNTS_PER_IP = 3;
 const MAX_LOGIN_FAILS = 8;
 const LOGIN_FAIL_WINDOW = 900;              // 15 min
@@ -259,7 +259,7 @@ async function register(request, env) {
   const password = String(body.password || '');
   const email = String(body.email || '').trim();
 
-  if (!usernameOk(username)) return fail('Username must be 3–32 characters: letters, numbers, dot, dash, underscore.');
+  if (!usernameOk(username)) return fail('Username must be 3â€“32 characters: letters, numbers, dot, dash, underscore.');
   if (username.toLowerCase() === 'admin') return fail('That username is reserved.', 409);
   if (password.length < 8) return fail('Password must be at least 8 characters.');
   if (!emailOk(email)) return fail('Enter a valid email address.');
