@@ -1,29 +1,56 @@
 /**
  * Scalp detection engine.
  *
- * Watches Kalshi YES% within a 15-minute window. Flags a "double dip" scalp
- * setup when YES% drops to 25–30% inside the first 3 minutes of the window.
- *
- * Logic:
- *   - Record YES% snapshots every few seconds
- *   - If yesPct enters [25, 30] within first 3 minutes → BUY YES scalp signal
- *   - Track multiplier from signal price to current price
- *   - Exit zone: 45–55% (mean reversion) or stop at 20%
+ * BUY YES alert: YES% (mid) holds inside 25–30% and within a 2¢ range for 30s,
+ * in the first 3 minutes of a 15m window.
+ * Paper result: enter at the ask, exit at the bid (target 45¢+ or stop 20¢),
+ * otherwise settle on the market's official result. P&L is after estimated fees.
  */
 
 const DIP_MIN = 25;
 const DIP_MAX = 30;
-const DIP_WINDOW_MIN = 3;   // minutes after window open
+const DIP_WINDOW_MIN = 3;    // minutes after window open
 const EXIT_MIN = 45;
 const EXIT_MAX = 55;
 const STOP_LOSS = 20;
+const STABLE_MS = 30000;
+const STABLE_RANGE = 2;      // cents
+const MAX_GAP_MS = 5000;     // a longer gap (hidden tab, errors) restarts the count
 
-const KEY = 'kalshi_scalp_signals_v2';
+const KEY = 'kalshi_scalp_signals_v3';  // fresh log; v2 results were unreliable
 const MAX_SIGNALS = 200;
 
+// Estimated Kalshi taker fee per contract, in cents
+const fee = (p) => 7 * (p / 100) * (1 - p / 100);
+
 let signals = load();
-let activeWindow = null;    // {ticker, startMs, closeMs, snapshots:[]}
-let alertCallbacks = [];
+let activeWindow = null;     // {ticker, samples:[{t,p}], signaled}
+let quote = null;            // latest {ticker, bid, ask, t}
+let audio = null;
+const alertCallbacks = [];
+const lastSettleCheck = {};
+
+// Browsers only allow sound after the user has touched the page
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', () => {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      audio.resume();
+    } catch {}
+  });
+}
+
+function buzz() {
+  try { navigator.vibrate?.([300, 100, 300]); } catch {}
+  try {
+    if (!audio) return;
+    const osc = audio.createOscillator();
+    osc.frequency.value = 880;
+    osc.connect(audio.destination);
+    osc.start();
+    osc.stop(audio.currentTime + 0.5);
+  } catch {}
+}
 
 function load() {
   try {
@@ -38,117 +65,117 @@ function save() {
   } catch {}
 }
 
+function close(s, price, status, sold) {
+  s.status = status;
+  s.exitPct = price;
+  s.exitTime = Date.now();
+  mark(s, price, sold);
+}
+
+function mark(s, price, sold) {
+  s.multiplier = price / s.entryPct;
+  s.pnlCents = (price - s.entryPct - fee(s.entryPct) - (sold ? fee(price) : 0)).toFixed(1);
+}
+
 export class Scalper {
   constructor() {
     this.enabled = true;
-    this.onSignal = null;
   }
 
   setEnabled(v) {
     this.enabled = !!v;
   }
 
-  /**
-   * Call every few seconds with the current Kalshi orderbook.
-   * Returns a signal object if a new scalp setup is detected, else null.
-   */
+  /** Call on every poll. Returns a new signal, or null. */
   tick(orderbook, windowInfo) {
-    if (!this.enabled) return null;
-
-    const yesPct = orderbook.yesPct();
-    if (yesPct == null) return null;
-
     const now = Date.now();
+    const mid = orderbook.yesPct();
+    const bid = orderbook.bestYesBid;
+    const ask = orderbook.bestYesAsk;
+    quote = { ticker: windowInfo.ticker, bid, ask, t: now };
 
-    // Detect new window
-    if (!activeWindow ||
-        activeWindow.ticker !== windowInfo.ticker ||
-        activeWindow.closeMs !== windowInfo.closeMs) {
+    if (!activeWindow || activeWindow.ticker !== windowInfo.ticker) {
       activeWindow = {
         ticker: windowInfo.ticker,
-        closeMs: windowInfo.closeMs,
-        startMs: windowInfo.startMs,
-        snapshots: [],
-        signaled: false,
+        samples: [],
+        signaled: signals.some(s => s.ticker === windowInfo.ticker),
       };
     }
 
-    const minutesIntoWindow = (now - activeWindow.startMs) / (1000 * 60);
-    const snap = { t: now, p: yesPct };
-    activeWindow.snapshots.push(snap);
+    const minutes = (now - windowInfo.startMs) / 60000;
+    if (!this.enabled || activeWindow.signaled || minutes > DIP_WINDOW_MIN) return null;
 
-    // Keep only last 60 snapshots per window
-    if (activeWindow.snapshots.length > 60) {
-      activeWindow.snapshots.shift();
+    let samples = activeWindow.samples;
+    const last = samples[samples.length - 1];
+    if (mid == null || mid < DIP_MIN || mid > DIP_MAX || (last && now - last.t > MAX_GAP_MS)) {
+      samples = [];
     }
+    if (mid != null && mid >= DIP_MIN && mid <= DIP_MAX) samples.push({ t: now, p: mid });
 
-    // Only scalp in the first DIP_WINDOW_MIN minutes
-    if (activeWindow.signaled) return null;
-    if (minutesIntoWindow > DIP_WINDOW_MIN) return null;
+    // Drop the oldest samples until what is left fits inside the range
+    const range = () => Math.max(...samples.map(x => x.p)) - Math.min(...samples.map(x => x.p));
+    while (samples.length && range() > STABLE_RANGE) samples.shift();
+    activeWindow.samples = samples;
 
-    // Dip detected: YES% in [25, 30]
-    if (yesPct >= DIP_MIN && yesPct <= DIP_MAX) {
-      const signal = {
-        id: Date.now() + Math.random(),
-        ticker: windowInfo.ticker,
-        type: 'BUY YES',
-        entryPct: yesPct,
-        entryTime: now,
-        minutesIntoWindow: Math.round(minutesIntoWindow * 10) / 10,
-        status: 'active',
-        exitPct: null,
-        exitTime: null,
-        multiplier: null,
-        pnlCents: null,
-      };
-      signals.unshift(signal);
-      save();
-      activeWindow.signaled = true;
-      this._notify(signal);
-      return signal;
-    }
+    if (!samples.length || now - samples[0].t < STABLE_MS || ask == null) return null;
 
-    return null;
+    const signal = {
+      id: now + Math.random(),
+      ticker: windowInfo.ticker,
+      closeMs: windowInfo.closeMs,
+      type: 'BUY YES',
+      entryPct: ask,
+      entryTime: now,
+      minutesIntoWindow: Math.round(minutes * 10) / 10,
+      status: 'active',
+      exitPct: null,
+      exitTime: null,
+      multiplier: null,
+      pnlCents: null,
+    };
+    signals.unshift(signal);
+    save();
+    activeWindow.signaled = true;
+    buzz();
+    alertCallbacks.forEach(cb => cb(signal));
+    return signal;
   }
 
-  /**
-   * Update all active signals with current price and check exits.
-   * Returns array of signals that changed.
-   */
-  updateSignals(currentYesPct) {
-    if (currentYesPct == null) return [];
-
-    const changed = [];
+  /** Update open signals. Each is priced only by its own market. */
+  updateSignals() {
     const now = Date.now();
+    const changed = [];
 
     for (const s of signals) {
       if (s.status !== 'active') continue;
 
-      // Value multiple vs entry (2.0 = position worth 2× what it cost)
-      s.multiplier = currentYesPct / s.entryPct;
-
-      // P&L in cents per contract: if we bought YES at entryPct, now worth currentYesPct
-      s.pnlCents = (currentYesPct - s.entryPct).toFixed(1);
-
-      // Exit targets
-      if (currentYesPct >= EXIT_MIN && currentYesPct <= EXIT_MAX) {
-        s.status = 'hit-target';
-        s.exitPct = currentYesPct;
-        s.exitTime = now;
-        changed.push(s);
-      } else if (currentYesPct <= STOP_LOSS) {
-        s.status = 'stopped';
-        s.exitPct = currentYesPct;
-        s.exitTime = now;
-        changed.push(s);
-      } else {
-        // Still active — update multiplier/P&L
+      if (now >= s.closeMs) {
+        this.settle(s);
+      } else if (quote && quote.ticker === s.ticker && now - quote.t < MAX_GAP_MS && quote.bid != null) {
+        if (quote.bid >= EXIT_MIN) close(s, quote.bid, 'hit-target', true);
+        else if (quote.bid <= STOP_LOSS) close(s, quote.bid, 'stopped', true);
+        else mark(s, quote.bid, true);
         changed.push(s);
       }
     }
 
+    // Also redraw when a settlement arrived since the last call
+    if (this.settled) { changed.push(...this.settled); this.settled = null; }
     if (changed.length) save();
     return changed;
+  }
+
+  async settle(s) {
+    if (Date.now() - (lastSettleCheck[s.id] || 0) < 10000) return;
+    lastSettleCheck[s.id] = Date.now();
+    try {
+      const res = await fetch(`/api/kalshi/markets/${encodeURIComponent(s.ticker)}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const result = (await res.json())?.market?.result;
+      if ((result !== 'yes' && result !== 'no') || s.status !== 'active') return;
+      close(s, result === 'yes' ? 100 : 0, result === 'yes' ? 'hit-target' : 'stopped', false);
+      (this.settled = this.settled || []).push(s);
+    } catch {}
   }
 
   getSignals() {
@@ -158,10 +185,6 @@ export class Scalper {
   clear() {
     signals = [];
     save();
-  }
-
-  _notify(signal) {
-    alertCallbacks.forEach(cb => cb(signal));
   }
 
   onAlert(cb) {
