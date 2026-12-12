@@ -1416,3 +1416,37 @@ body.auth-open { overflow: hidden; }
 .ticket-out { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #0ecb81; }
 .ticket-out.hidden { display: none; }
 .ticket-out .support-link { font-size: 11px; }
+/* ===== Scalp + Trade under-modification notice ===== */
+.mod-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(240, 185, 11, 0.45);
+  background: rgba(240, 185, 11, 0.10);
+  color: var(--text, #eaecef);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mod-banner strong { color: #f0b90b; }
+.mod-icon { font-size: 15px; line-height: 1.2; flex-shrink: 0; }
+
+/* ===== Prediction review feed status ===== */
+.pred-sync {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border, #1e2329);
+  color: var(--text-secondary, #848e9c);
+  white-space: nowrap;
+}
+.pred-sync.good { color: #0ecb81; border-color: rgba(14, 203, 129, 0.4); }
+.pred-review-note {
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary, #848e9c);
+}
