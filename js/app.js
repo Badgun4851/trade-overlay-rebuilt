@@ -135,25 +135,45 @@ import { initAuth } from './auth.js?v=5';
   // reloads.
   const PRED_KEY = 'kalshi_pred_journal_v1';
   const PRED_HORIZON_MS = 30000;
-  const PRED_LOG_MAX = 120;
+  const PRED_LOG_MAX = 600;
   const PRED_MOVE_EPS = 0.00005; // ignore moves under 0.005%
   const PRED_MIN_PCT = 55;       // ignore 55% and below (no edge)
+  const MODEL_VERSION = 2;       // bump when the feature set changes
+  const SYNC_URL = '/api/pred/journal';
+  const REMOTE_MODEL_URL = '/api/pred/model';
 
   let predModel = loadPredModel();
+
+  function makeClientId() {
+    const a = new Uint8Array(8);
+    try { crypto.getRandomValues(a); } catch (_) {}
+    return Array.from(a, x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Stable anonymous id so the daily review feed can keep this browser's log
+  // without asking anyone to sign in.
+  let predClientId = predModel.clientId || makeClientId();
+  predModel.clientId = predClientId;
+  savePredModel();
 
   function loadPredModel() {
     try {
       const m = JSON.parse(localStorage.getItem(PRED_KEY) || 'null');
       if (m && typeof m === 'object') {
+        // Spread first: this keeps flags such as replayed / modelApplied that
+        // older loads used to drop (which re-ran the history replay each visit).
         return {
+          ...m,
           bias: (m.bias && typeof m.bias === 'object') ? m.bias : {},
           weights: (m.weights && typeof m.weights === 'object') ? m.weights : {},
           pending: Array.isArray(m.pending) ? m.pending : [],
           log: Array.isArray(m.log) ? m.log : [],
+          daily: (m.daily && typeof m.daily === 'object') ? m.daily : {},
+          modelApplied: (m.modelApplied && typeof m.modelApplied === 'object') ? m.modelApplied : {},
         };
       }
     } catch (_) {}
-    return { bias: {}, weights: {}, pending: [], log: [] };
+    return { bias: {}, weights: {}, pending: [], log: [], daily: {}, modelApplied: {} };
   }
 
   function savePredModel() {
@@ -166,28 +186,166 @@ import { initAuth } from './auth.js?v=5';
   function replayHistory() {
     if (predModel.replayed) return;
     const rows = (predModel.log || []).filter(r => (r.hit === true || r.hit === false));
-    let trained = 0;
+    // Group the one-time correction by series and cap it. Replaying hundreds of
+    // old rows one step at a time used to over-correct the intercept.
+    const deltas = {};
+    const counts = {};
     for (const r of rows) {
       const series = r.series || currentSeries;
-      const w = modelWeights(series);
       const start = isFinite(Number(r.start)) ? Number(r.start) : 50;
-      // Fall back to the recorded vote %, then the stored probability.
       const pUp = isFinite(Number(r.pUp))
         ? Number(r.pUp)
         : (r.vote === true || r.dir === 'spike' ? Math.max(0.5, start / 100) : Math.min(0.5, 1 - start / 100));
-      const voteUp = (r.vote === true) || r.dir === 'spike' || (!r.vote && pUp >= 0.5);
+      const voteUp = (r.vote === true) || r.dir === 'spike' || (r.vote !== false && pUp >= 0.5);
       // If the call was correct the move matched the vote; otherwise it inverted.
       const truth = r.hit ? (voteUp ? 1 : 0) : (voteUp ? 0 : 1);
       const lr = r.hit ? 0.03 : 0.10;
-      w.w0 = clampNum(w.w0 + lr * (truth - pUp), -1.8, 1.8);
-      predModel.weights[series] = { w0: +w.w0.toFixed(4), w1: +w.w1.toFixed(4), n: w.n + 1 };
+      deltas[series] = (deltas[series] || 0) + lr * (truth - pUp);
+      counts[series] = (counts[series] || 0) + 1;
+    }
+    let trained = 0;
+    for (const series of Object.keys(deltas)) {
+      const w = modelWeights(series);
+      const step = clampNum(deltas[series], -0.75, 0.75);
+      w.w0 = clampNum(w.w0 + step, -1.8, 1.8);
+      predModel.weights[series] = {
+        w0: +w.w0.toFixed(4),
+        w1: +w.w1.toFixed(4),
+        w2: +(w.w2 || 0).toFixed(4),
+        w3: +(w.w3 || 0).toFixed(4),
+        n: w.n + counts[series],
+      };
       predModel.bias[series] = +clampNum(w.w0, -1.2, 1.2).toFixed(4);
-      trained++;
+      trained += counts[series];
     }
     predModel.replayed = true;
     predModel.replayedAt = Date.now();
     predModel.replayedCount = trained;
     savePredModel();
+  }
+
+  // ========== Daily review sync (dashboard -> Claude Desktop -> model) ==========
+  // The browser is the only place that has the full call history, so it posts a
+  // compact snapshot to the private KV feed. Claude Desktop reads it through the
+  // MCP tool get_prediction_review and writes calibration back with
+  // submit_model_update; the dashboard applies that on the next load.
+  let lastSyncAt = 0;
+  let syncInFlight = false;
+  let lastRemoteModelAt = 0;
+
+  function renderSyncStatus() {
+    const el = document.getElementById('pred-sync');
+    if (!el) return;
+    const reviewed = predModel.modelReviewedAt
+      ? ' Reviewed model applied ' + new Date(predModel.modelReviewedAt).toLocaleString() +
+        (predModel.modelNote ? ' — ' + predModel.modelNote : '') + '.'
+      : '';
+    if (predModel.lastSyncAt) {
+      el.textContent = 'Review feed: ' + new Date(predModel.lastSyncAt).toLocaleTimeString() +
+        (predModel.modelReviewedAt ? ' ✓' : '');
+      el.className = 'pred-sync good';
+      el.title = 'Calls sync to the private feed that Claude Desktop reads for the daily review.' + reviewed;
+    } else {
+      el.textContent = 'Review feed: waiting';
+      el.className = 'pred-sync';
+      el.title = reviewed.trim() || 'Waiting for the first sync to the private review feed.';
+    }
+  }
+
+  function syncJournal(force, beacon) {
+    const now = Date.now();
+    if (!force && now - lastSyncAt < 60000) return;
+    if (syncInFlight) return;
+    lastSyncAt = now;
+    try {
+      const rows = (predModel.log || []).slice(0, 300).map(r => ({
+        t: r.t,
+        s: r.series,
+        start: r.start,
+        pUp: r.pUp,
+        vote: r.vote,
+        dir: r.dir,
+        hit: r.hit,
+        movePct: r.movePct,
+        paper: r.paper ? { pnl: r.paper.pnl } : null,
+        feats: r.feats || (r.imbalance != null ? { imb: r.imbalance, yesMom: 0, refMom: 0 } : null),
+      }));
+      const payload = {
+        clientId: predClientId,
+        series: currentSeries,
+        appVersion: MODEL_VERSION,
+        weights: modelWeights(currentSeries),
+        counts: predCounts(),
+        daily: predModel.daily || {},
+        log: rows,
+      };
+      const body = JSON.stringify(payload);
+      if (body.length > 200000) return;
+
+      if (beacon && navigator.sendBeacon) {
+        const blob = new Blob([body], { type: 'application/json' });
+        navigator.sendBeacon(SYNC_URL, blob);
+        predModel.lastSyncAt = now;
+        savePredModel();
+        return;
+      }
+
+      syncInFlight = true;
+      fetch(SYNC_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true,
+      })
+        .then(r => {
+          if (!r.ok) return;
+          predModel.lastSyncAt = Date.now();
+          savePredModel();
+          renderSyncStatus();
+        })
+        .catch(() => {})
+        .finally(() => { syncInFlight = false; });
+    } catch (_) {
+      syncInFlight = false;
+    }
+  }
+
+  // Pull reviewed calibration (if Claude wrote any) and apply it once per version.
+  async function loadRemoteModel() {
+    if (Date.now() - lastRemoteModelAt < 30000) return;
+    lastRemoteModelAt = Date.now();
+    try {
+      const series = currentSeries;
+      const r = await fetch(`${REMOTE_MODEL_URL}?series=${encodeURIComponent(series)}`, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      if (!r.ok) return;
+      const data = await r.json();
+      const m = data && data.model;
+      if (!m || !isFinite(Number(m.version))) return;
+      predModel.modelApplied = predModel.modelApplied || {};
+      if (Number(predModel.modelApplied[series] || 0) >= Number(m.version)) return;
+
+      const cur = modelWeights(series);
+      const pick = (v, fallback, lo, hi) => (isFinite(Number(v)) ? clampNum(Number(v), lo, hi) : fallback);
+      predModel.weights[series] = {
+        w0: pick(m.w0, cur.w0, -1.8, 1.8),
+        w1: pick(m.w1, cur.w1, -3.5, 3.5),
+        w2: pick(m.w2, cur.w2, -2.5, 2.5),
+        w3: pick(m.w3, cur.w3, -2.5, 2.5),
+        n: cur.n,
+      };
+      predModel.modelApplied[series] = Number(m.version);
+      predModel.modelReviewedAt = m.updatedAt || new Date(Number(m.version)).toISOString();
+      predModel.modelNote = m.note || '';
+      savePredModel();
+      renderPredStats();
+      renderSyncStatus();
+      // Adopt the reviewed calibration immediately instead of easing into it.
+      predUp = null;
+      renderPrediction(orderbook);
+    } catch (_) {}
   }
 
   // ========== Chart history persistence ==========
@@ -237,38 +395,154 @@ import { initAuth } from './auth.js?v=5';
     return Math.max(lo, Math.min(hi, v));
   }
 
-  // Per-series online logistic model: pUp = sigmoid(w0 + w1 * imbalance).
-  // w0 is the bias, w1 is how much order-book imbalance is trusted (it can flip
-  // sign, which is how the model corrects a wrong-direction read).
+  // Per-series online logistic ensemble. Three normalised signals share one
+  // intercept and one weight each:
+  //   imb    = top-5 order-book bid/ask imbalance (order flow)
+  //   yesMom = YES% change over the last ~60s (contract momentum)
+  //   refMom = reference-price return over the last ~60s (spot momentum)
+  // Weights start at the old single-signal values, so nothing changes until the
+  // new features earn their keep through online training.
   function modelWeights(series) {
     const w = predModel.weights && predModel.weights[series];
     if (w && isFinite(w.w0) && isFinite(w.w1)) {
-      return { w0: Number(w.w0), w1: Number(w.w1), n: Number(w.n) || 0 };
+      return {
+        w0: Number(w.w0),
+        w1: Number(w.w1),
+        w2: isFinite(w.w2) ? Number(w.w2) : 0,
+        w3: isFinite(w.w3) ? Number(w.w3) : 0,
+        n: Number(w.n) || 0,
+      };
     }
-    // Migrate the old single-number bias into the new model's intercept.
+    // Migrate the old single-number bias into the ensemble's intercept.
     const legacy = Number(predModel.bias && predModel.bias[series]);
-    return { w0: isFinite(legacy) ? clampNum(legacy, -1.2, 1.2) : 0, w1: 1.8, n: 0 };
+    return {
+      w0: isFinite(legacy) ? clampNum(legacy, -1.2, 1.2) : 0,
+      w1: 1.8,
+      w2: 0,
+      w3: 0,
+      n: 0,
+    };
   }
 
-  function modelProb(series, imbalance) {
-    const { w0, w1 } = modelWeights(series);
-    const x = clampNum(imbalance || 0, -1, 1);
-    return 1 / (1 + Math.exp(-(w0 + w1 * x)));
+  // Value of a stored {time, value} series at (or just before) N seconds ago.
+  function valueAt(arr, secondsAgo) {
+    if (!arr || !arr.length) return null;
+    const target = Math.floor(Date.now() / 1000) - secondsAgo;
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (arr[i].time <= target) return arr[i].value;
+    }
+    return arr[0].value;
+  }
+
+  function buildFeatures(imbalance) {
+    const yesNow = orderbook ? orderbook.yesPct() : null;
+    const yes60 = valueAt(yesPrices, 60);
+    const refNow = binancePrice;
+    const ref60 = valueAt(binancePrices, 60);
+    return {
+      imb: clampNum(imbalance || 0, -1, 1),
+      // 10 YES points over a minute saturates the feature.
+      yesMom: (yesNow != null && yes60 != null) ? clampNum((yesNow - yes60) / 10, -1, 1) : 0,
+      // 5 bps over a minute saturates the feature.
+      refMom: (refNow != null && ref60 != null && ref60 > 0)
+        ? clampNum(((refNow - ref60) / ref60) / 0.0005, -1, 1)
+        : 0,
+    };
+  }
+
+  function featureVec(feats) {
+    if (typeof feats === 'number') return [clampNum(feats, -1, 1), 0, 0];
+    const f = feats || {};
+    return [
+      clampNum(f.imb || 0, -1, 1),
+      clampNum(f.yesMom || 0, -1, 1),
+      clampNum(f.refMom || 0, -1, 1),
+    ];
+  }
+
+  function modelProb(series, feats) {
+    const w = modelWeights(series);
+    const [x1, x2, x3] = featureVec(feats);
+    const z = w.w0 + w.w1 * x1 + w.w2 * x2 + w.w3 * x3;
+    return 1 / (1 + Math.exp(-z));
   }
 
   // Online logistic update. Wrong calls take a much bigger step than right ones,
-  // so the model is retrained mainly by its mistakes (bias + imbalance weight).
-  function trainWeights(series, imbalance, y, wrong) {
+  // so the model is retrained mainly by its mistakes (all three signal weights).
+  function trainWeights(series, feats, y, wrong) {
     const w = modelWeights(series);
-    const x = clampNum(imbalance || 0, -1, 1);
-    const p = 1 / (1 + Math.exp(-(w.w0 + w.w1 * x)));
+    const [x1, x2, x3] = featureVec(feats);
+    const p = 1 / (1 + Math.exp(-(w.w0 + w.w1 * x1 + w.w2 * x2 + w.w3 * x3)));
     const lr = wrong ? 0.22 : 0.05;
     const err = y - p;
     w.w0 = clampNum(w.w0 + lr * err, -1.8, 1.8);
-    w.w1 = clampNum(w.w1 + lr * err * x, -3.5, 3.5);
+    w.w1 = clampNum(w.w1 + lr * err * x1, -3.5, 3.5);
+    w.w2 = clampNum(w.w2 + lr * err * x2, -2.5, 2.5);
+    w.w3 = clampNum(w.w3 + lr * err * x3, -2.5, 2.5);
     w.n += 1;
     if (!predModel.weights) predModel.weights = {};
-    predModel.weights[series] = { w0: +w.w0.toFixed(4), w1: +w.w1.toFixed(4), n: w.n };
+    predModel.weights[series] = {
+      w0: +w.w0.toFixed(4),
+      w1: +w.w1.toFixed(4),
+      w2: +w.w2.toFixed(4),
+      w3: +w.w3.toFixed(4),
+      n: w.n,
+    };
+    predModel.bias[series] = +clampNum(w.w0, -1.2, 1.2).toFixed(4);
+  }
+
+  function confidenceBucket(pct) {
+    if (pct <= 60) return '56-60';
+    if (pct <= 70) return '61-70';
+    if (pct <= 80) return '71-80';
+    return '81-100';
+  }
+
+  // Compact all-time daily roll-up so the daily review can cover more than the
+  // last few hundred rows that fit in the visible log.
+  function trackDaily(series, pct, hit, paper, dayOverride) {
+    const day = dayOverride || new Date().toISOString().slice(0, 10);
+    const daily = predModel.daily || (predModel.daily = {});
+    const b = daily[day] || (daily[day] = { n: 0, hits: 0, miss: 0, paper: 0, buckets: {}, series: {} });
+    b.n += 1;
+    if (hit) b.hits += 1; else b.miss += 1;
+    if (paper && isFinite(paper.pnl)) b.paper = +(b.paper + paper.pnl).toFixed(2);
+    const bk = confidenceBucket(pct);
+    const bucket = b.buckets[bk] || (b.buckets[bk] = { n: 0, hits: 0, miss: 0 });
+    bucket.n += 1;
+    if (hit) bucket.hits += 1; else bucket.miss += 1;
+    const sr = b.series[series] || (b.series[series] = { n: 0, hits: 0, miss: 0 });
+    sr.n += 1;
+    if (hit) sr.hits += 1; else sr.miss += 1;
+    const days = Object.keys(daily).sort();
+    while (days.length > 14) delete daily[days.shift()];
+  }
+
+  // Seed the daily roll-up from calls that were logged before it existed.
+  function backfillDaily() {
+    if (predModel.dailyBackfilled) return;
+    predModel.daily = predModel.daily || {};
+    const already = new Set(Object.keys(predModel.daily));
+    // Group by UTC day first, so a day is either skipped whole (already tracked)
+    // or replayed whole. Replaying one row and skipping its siblings used to
+    // under-count the day.
+    const byDay = {};
+    for (const r of (predModel.log || [])) {
+      if (r.hit !== true && r.hit !== false) continue;
+      if (!isFinite(r.t)) continue;
+      const day = new Date(r.t).toISOString().slice(0, 10);
+      if (already.has(day)) continue;
+      (byDay[day] = byDay[day] || []).push(r);
+    }
+    const days = Object.keys(byDay).sort(); // oldest first, so the 14-day trim keeps the newest
+    for (const day of days) {
+      for (const r of byDay[day]) {
+        const pct = isFinite(Number(r.start)) ? Number(r.start) : 50;
+        trackDaily(r.series || currentSeries, pct, r.hit, r.paper || null, day);
+      }
+    }
+    predModel.dailyBackfilled = true;
+    savePredModel();
   }
 
   function recordOutcome(series, snap, hit, movePct, manual) {
@@ -304,12 +578,15 @@ import { initAuth } from './auth.js?v=5';
       dir,
       hit,
       correct: hit,        // explicit boolean result (null until scored)
+      imbalance: snap.imbalance != null ? +Number(snap.imbalance).toFixed(4) : null,
+      feats: snap.feats || (snap.imbalance != null ? { imb: snap.imbalance, yesMom: 0, refMom: 0 } : null),
       entryYesPct: entryYesPct != null ? +entryYesPct.toFixed(1) : null,
       paper,
       movePct: movePct == null ? null : +movePct.toFixed(4),
       manual: !!manual,
     });
     predModel.log = predModel.log.slice(0, PRED_LOG_MAX);
+    if (hit != null) trackDaily(series, pct, hit, paper);
     if (hit === false) lastMissUntil = Date.now() + 5000;
   }
 
@@ -331,12 +608,13 @@ import { initAuth } from './auth.js?v=5';
       const hit = up === predUpDir;
       const y = up ? 1 : 0;
       // Retrain the series model. Wrong calls move it hard; right calls barely.
-      trainWeights(s.series, s.imbalance, y, hit === false);
+      trainWeights(s.series, s.feats || s.imbalance, y, hit === false);
       recordOutcome(s.series, s, hit, move * 100, false);
     }
     savePredModel();
     renderPredStats();
     renderPredLog();
+    syncJournal();
   }
 
   // Manual correction: "that call was wrong" — stronger gradient step.
@@ -348,16 +626,21 @@ import { initAuth } from './auth.js?v=5';
     // The caller flagged this call as wrong, so the true direction is the
     // opposite of the vote. Retrain the series model with a full-size step.
     const truth = pUp >= 0.5 ? 0 : 1;
-    const imb = last && last.imbalance != null ? last.imbalance : predImbalance;
-    trainWeights(series, imb, truth, true);
+    const feats = last && last.feats
+      ? last.feats
+      : { imb: last && last.imbalance != null ? last.imbalance : predImbalance, yesMom: 0, refMom: 0 };
+    trainWeights(series, feats, truth, true);
 
     recordOutcome(series, {
       pUp,
+      feats,
+      imbalance: feats.imb,
       yesPct: last && last.yesPct != null ? last.yesPct : (orderbook ? orderbook.yesPct() : null),
     }, false, null, true);
     savePredModel();
     renderPredStats();
     renderPredLog();
+    syncJournal(true);
     if (predStatsEl) {
       predStatsEl.dataset.flash = '1';
       setTimeout(() => { if (predStatsEl) delete predStatsEl.dataset.flash; }, 2500);
@@ -388,7 +671,7 @@ import { initAuth } from './auth.js?v=5';
     predStatsEl.textContent = `Pred: ${c.rate}% · ${c.hits}/${c.total}`;
     predStatsEl.className = 'win-pred-score ' + (c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid');
     const w = modelWeights(currentSeries);
-    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Every wrong call retrains this series' model (${w.n} updates · direction weight ${w.w1.toFixed(2)}). Click ↺ wrong to force-correct one manually.`;
+    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Per-series 3-signal model: order flow ${w.w1.toFixed(2)}, YES momentum ${w.w2.toFixed(2)}, spot momentum ${w.w3.toFixed(2)} (${w.n} online updates). Wrong calls retrain it harder; the nightly Claude review can also write weights back. Click ↺ wrong to force-correct one manually.`;
   }
 
   function renderPredSummary() {
@@ -408,6 +691,7 @@ import { initAuth } from './auth.js?v=5';
       <span class="pred-chip bad">✗ ${c.miss} wrong</span>
       <span class="pred-chip ${c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid'}">${c.rate}% hit rate</span>
       <span class="pred-chip ${paperCls}" title="Simulated $1 bet on every scored call, settled at 100 or 0. Paper only.">paper ${paperStr}</span>
+      <span class="pred-chip" title="One online ensemble per series, with three signals: order-book imbalance, YES% momentum and spot momentum.">3-signal model</span>
     `;
   }
 
@@ -709,7 +993,8 @@ import { initAuth } from './auth.js?v=5';
 
     const imbalance = (bidVol - askVol) / total;
     predImbalance = imbalance;
-    const raw = modelProb(currentSeries, imbalance);
+    const features = buildFeatures(imbalance);
+    const raw = modelProb(currentSeries, features);
     predUp = predUp == null ? raw : predUp + 0.3 * (raw - predUp);
 
     // Keep the previous direction until the smoothed odds clearly flip
@@ -734,7 +1019,7 @@ import { initAuth } from './auth.js?v=5';
     const yesPct = ob.yesPct();
     if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
     if (Date.now() < lastMissUntil) el.classList.add('miss');
-    el.title = `${pct}% ${up ? 'spike' : 'drop'} · order book top 5: ${Math.round(bidVol)} YES bids vs ${Math.round(askVol)} YES asks — ${Math.round(imbalance * 100)}% imbalance`;
+    el.title = `${pct}% ${up ? 'spike' : 'drop'} · top-5 flow ${Math.round(imbalance * 100)}% · YES 60s ${features.yesMom >= 0 ? '+' : ''}${features.yesMom.toFixed(2)} · spot 60s ${features.refMom >= 0 ? '+' : ''}${features.refMom.toFixed(2)}`;
 
     const y = binanceLine.priceToCoordinate(binancePrice);
     if (y == null) { el.classList.add('hidden'); return; }
@@ -761,6 +1046,7 @@ import { initAuth } from './auth.js?v=5';
         series: currentSeries,
         pUp: predUp,
         imbalance: predImbalance,
+        feats: buildFeatures(predImbalance),
         ref: binancePrice,
         yesPct: orderbook ? orderbook.yesPct() : null,
       });
@@ -1464,10 +1750,18 @@ import { initAuth } from './auth.js?v=5';
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') poll();
-    else saveHist(true);
+    if (document.visibilityState === 'visible') {
+      poll();
+      loadRemoteModel();
+    } else {
+      saveHist(true);
+      syncJournal(true, true);
+    }
   });
-  window.addEventListener('pagehide', () => saveHist(true));
+  window.addEventListener('pagehide', () => {
+    saveHist(true);
+    syncJournal(true, true);
+  });
 
   // ========== Chart zoom (single button + dropdown) ==========
   const zoomBtn = document.getElementById('zoom-btn');
@@ -1538,6 +1832,7 @@ import { initAuth } from './auth.js?v=5';
     if (chart) applySeriesData();
     symbolDropdown.classList.add('hidden');
     loadMarketWindow();
+    loadRemoteModel();
   });
 
   document.addEventListener('click', () => {
@@ -1547,6 +1842,7 @@ import { initAuth } from './auth.js?v=5';
 
   // ========== Init ==========
   replayHistory();
+  backfillDaily();
   restoreHist();
   createChart();
   updateModeButton();
@@ -1558,6 +1854,9 @@ import { initAuth } from './auth.js?v=5';
   renderScalpList();
   renderPredStats();
   renderPredLog();
+  renderSyncStatus();
+  loadRemoteModel();
+  setTimeout(() => syncJournal(true), 5000);
   updateTradeStatus();
   initAuth().catch((e) => console.error('Auth init failed', e));
   loadTradingKey()
