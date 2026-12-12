@@ -133,7 +133,13 @@ import { initAuth } from './auth.js?v=5';
   // price 30s later. Misses feed a per-series bias (online calibration) and are
   // kept in localStorage so the odds keep improving and the history survives
   // reloads.
-  const PRED_KEY = 'kalshi_pred_journal_v1';
+  // v2 key: older dashboard tabs (still on the previous bundle) keep rewriting
+  // v1 with their stale in-memory copy, which used to erase new fields such as
+  // daily roll-ups, the replay flag and the client id. Reading/writing v2 keeps
+  // this bundle's journal isolated from those stale tabs.
+  const PRED_KEY = 'kalshi_pred_journal_v2';
+  const PRED_LEGACY_KEY = 'kalshi_pred_journal_v1';
+  const PRED_CLIENT_KEY = 'kalshi_pred_client_v1';
   const PRED_HORIZON_MS = 30000;
   const PRED_LOG_MAX = 600;
   const PRED_MOVE_EPS = 0.00005; // ignore moves under 0.005%
@@ -151,28 +157,45 @@ import { initAuth } from './auth.js?v=5';
   }
 
   // Stable anonymous id so the daily review feed can keep this browser's log
-  // without asking anyone to sign in.
-  let predClientId = predModel.clientId || makeClientId();
+  // without asking anyone to sign in. Stored in its own key: an older dashboard
+  // tab can still rewrite the journal JSON with its stale in-memory copy, and we
+  // don't want that to rotate this browser's identity.
+  function readPredClientId() {
+    const ok = v => typeof v === 'string' && /^[a-z0-9]{6,40}$/i.test(v);
+    try {
+      const own = localStorage.getItem(PRED_CLIENT_KEY);
+      if (ok(own)) return own;
+    } catch (_) {}
+    if (ok(predModel.clientId)) return predModel.clientId; // migrate the old copy
+    return makeClientId();
+  }
+
+  let predClientId = readPredClientId();
   predModel.clientId = predClientId;
+  try { localStorage.setItem(PRED_CLIENT_KEY, predClientId); } catch (_) {}
   savePredModel();
 
   function loadPredModel() {
-    try {
-      const m = JSON.parse(localStorage.getItem(PRED_KEY) || 'null');
-      if (m && typeof m === 'object') {
-        // Spread first: this keeps flags such as replayed / modelApplied that
-        // older loads used to drop (which re-ran the history replay each visit).
-        return {
-          ...m,
-          bias: (m.bias && typeof m.bias === 'object') ? m.bias : {},
-          weights: (m.weights && typeof m.weights === 'object') ? m.weights : {},
-          pending: Array.isArray(m.pending) ? m.pending : [],
-          log: Array.isArray(m.log) ? m.log : [],
-          daily: (m.daily && typeof m.daily === 'object') ? m.daily : {},
-          modelApplied: (m.modelApplied && typeof m.modelApplied === 'object') ? m.modelApplied : {},
-        };
-      }
-    } catch (_) {}
+    const parse = key => {
+      try {
+        const m = JSON.parse(localStorage.getItem(key) || 'null');
+        if (m && typeof m === 'object') return m;
+      } catch (_) {}
+      return null;
+    };
+    // Prefer v2; fall back to the legacy v1 key once and migrate it forward.
+    const m = parse(PRED_KEY) || parse(PRED_LEGACY_KEY);
+    if (m) {
+      return {
+        ...m,
+        bias: (m.bias && typeof m.bias === 'object') ? m.bias : {},
+        weights: (m.weights && typeof m.weights === 'object') ? m.weights : {},
+        pending: Array.isArray(m.pending) ? m.pending : [],
+        log: Array.isArray(m.log) ? m.log : [],
+        daily: (m.daily && typeof m.daily === 'object') ? m.daily : {},
+        modelApplied: (m.modelApplied && typeof m.modelApplied === 'object') ? m.modelApplied : {},
+      };
+    }
     return { bias: {}, weights: {}, pending: [], log: [], daily: {}, modelApplied: {} };
   }
 
