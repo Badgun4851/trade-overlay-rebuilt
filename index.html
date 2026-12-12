@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=17" />
+  <link rel="stylesheet" href="css/styles.css?v=18" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=27"></script>
+  <script type="module" src="js/app.js?v=28"></script>
 </head>
 <body>
   <div id="app">
@@ -140,6 +140,14 @@
     <!-- ==================== SCALP + TRADE TAB ==================== -->
     <div id="tab-scalp" class="tab-panel">
       <div class="scalp-panel">
+        <div class="mod-banner" role="note">
+          <span class="mod-icon" aria-hidden="true">⚠</span>
+          <div>
+            <strong>Scalp + Trade is under modification.</strong>
+            Signals, predictions and the order panel are experimental and may be inaccurate. Paper mode is on by default — please do not place real-money orders until this notice is removed.
+          </div>
+        </div>
+
         <div class="scalp-header">
           <div class="scalp-header-row">
             <h2>Scalp Signals</h2>
@@ -234,8 +242,10 @@
         <div class="pred-panel">
           <div class="pred-head">
             <h3>Prediction Log</h3>
+            <span id="pred-sync" class="pred-sync">Review feed: waiting</span>
             <span class="pred-note">Each call is checked 30s later. TRUE = predicted spike, FALSE = predicted drop. Misses retrain the odds; the $ figure is a simulated $1 paper vote.</span>
           </div>
+          <p class="pred-review-note">Right and wrong calls are synced to a private review feed. Claude Desktop pulls a daily digest, analyses what worked, and can write reviewed calibration back to the 3-signal model.</p>
           <div id="pred-summary" class="pred-summary"></div>
           <div id="pred-log" class="pred-log">
             <div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>
