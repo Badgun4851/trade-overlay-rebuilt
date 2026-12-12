@@ -1,6 +1,7 @@
 import {
   fetchOpenMarkets,
   fetchOrderbook,
+  fetchCandlesticks,
   placeOrderLive,
   setTradingKey,
   clearTradingKey,
@@ -8,7 +9,7 @@ import {
   getTradingKeyInfo,
   keyIdFromFilename,
   verifyTradingKey,
-} from './kalshi.js?v=6';
+} from './kalshi.js?v=7';
 import { scalpEngine } from './scalper.js?v=5';
 import { initAuth } from './auth.js?v=5';
 
@@ -115,6 +116,18 @@ import { initAuth } from './auth.js?v=5';
   let lastMissUntil = 0;
   let pairState = 'none'; // none | watch | collide | split
 
+  // Chart history (survives refresh) + line/candlestick mode
+  const HIST_KEY = 'kalshi_chart_hist_v1';
+  const MODE_KEY = 'kalshi_chart_mode_v1';
+  const CANDLE_MAX = 720;        // 12h of 1-minute candles
+  let candlesSeries = null;
+  let yesCandles = [];           // {time, open, high, low, close} in YES %
+  let chartMode = (() => {
+    try { return localStorage.getItem(MODE_KEY) === 'candles' ? 'candles' : 'line'; }
+    catch (_) { return 'line'; }
+  })();
+  let histSaveAt = 0;
+
   // ========== Prediction journal + self-correction ==========
   // Every call is snapshot at most every 5s and scored against the reference
   // price 30s later. Misses feed a per-series bias (online calibration) and are
@@ -145,6 +158,79 @@ import { initAuth } from './auth.js?v=5';
 
   function savePredModel() {
     try { localStorage.setItem(PRED_KEY, JSON.stringify(predModel)); } catch (_) {}
+  }
+
+  // One-time replay of calls logged before the learnable-imbalance model existed.
+  // Those rows carry the starting vote %, the direction and the result, so they
+  // can still recalibrate the per-series intercept (w0). Misses weigh more.
+  function replayHistory() {
+    if (predModel.replayed) return;
+    const rows = (predModel.log || []).filter(r => (r.hit === true || r.hit === false));
+    let trained = 0;
+    for (const r of rows) {
+      const series = r.series || currentSeries;
+      const w = modelWeights(series);
+      const start = isFinite(Number(r.start)) ? Number(r.start) : 50;
+      // Fall back to the recorded vote %, then the stored probability.
+      const pUp = isFinite(Number(r.pUp))
+        ? Number(r.pUp)
+        : (r.vote === true || r.dir === 'spike' ? Math.max(0.5, start / 100) : Math.min(0.5, 1 - start / 100));
+      const voteUp = (r.vote === true) || r.dir === 'spike' || (!r.vote && pUp >= 0.5);
+      // If the call was correct the move matched the vote; otherwise it inverted.
+      const truth = r.hit ? (voteUp ? 1 : 0) : (voteUp ? 0 : 1);
+      const lr = r.hit ? 0.03 : 0.10;
+      w.w0 = clampNum(w.w0 + lr * (truth - pUp), -1.8, 1.8);
+      predModel.weights[series] = { w0: +w.w0.toFixed(4), w1: +w.w1.toFixed(4), n: w.n + 1 };
+      predModel.bias[series] = +clampNum(w.w0, -1.2, 1.2).toFixed(4);
+      trained++;
+    }
+    predModel.replayed = true;
+    predModel.replayedAt = Date.now();
+    predModel.replayedCount = trained;
+    savePredModel();
+  }
+
+  // ========== Chart history persistence ==========
+  function loadAllHist() {
+    try { return JSON.parse(localStorage.getItem(HIST_KEY) || '{}') || {}; }
+    catch (_) { return {}; }
+  }
+
+  function restoreHist() {
+    const h = loadAllHist()[currentSeries];
+    if (!h) return;
+    const cutoff = Math.floor(Date.now() / 1000) - 12 * 3600;
+    const keep = a => (Array.isArray(a) ? a : []).filter(p => p && isFinite(p.time) && p.time >= cutoff);
+    yesPrices = keep(h.yesPrices);
+    noPrices = keep(h.noPrices);
+    binancePrices = keep(h.binancePrices);
+    yesCandles = keep(h.candles);
+  }
+
+  function saveHist(force) {
+    const now = Date.now();
+    if (!force && now - histSaveAt < 3000) return;
+    histSaveAt = now;
+    try {
+      const all = loadAllHist();
+      const cutoff = Math.floor(now / 1000) - 12 * 3600;
+      const trim = (a, cap) => (a || []).filter(p => p && p.time >= cutoff).slice(-cap);
+      all[currentSeries] = {
+        ticker: currentTicker,
+        yesPrices: trim(yesPrices, MAX_POINTS),
+        noPrices: trim(noPrices, MAX_POINTS),
+        binancePrices: trim(binancePrices, MAX_POINTS),
+        candles: trim(yesCandles, CANDLE_MAX),
+        savedAt: now,
+      };
+      // Keep at most the three supported series.
+      const keys = Object.keys(all);
+      if (keys.length > 3) {
+        keys.sort((a, b) => (all[a].savedAt || 0) - (all[b].savedAt || 0));
+        for (const k of keys.slice(0, keys.length - 3)) delete all[k];
+      }
+      localStorage.setItem(HIST_KEY, JSON.stringify(all));
+    } catch (_) {}
   }
 
   function clampNum(v, lo, hi) {
@@ -402,6 +488,7 @@ import { initAuth } from './auth.js?v=5';
       priceLineVisible: false,
       lastValueVisible: true,
       priceScaleId: 'right',
+      visible: chartMode === 'line',
     });
 
     // NO % line (right scale, 0-100)
@@ -411,7 +498,23 @@ import { initAuth } from './auth.js?v=5';
       priceLineVisible: false,
       lastValueVisible: true,
       priceScaleId: 'right',
+      visible: chartMode === 'line',
     });
+
+    // YES % candlesticks (right scale, 0-100) — one bar per minute. Blue = up,
+    // red = down, matching the YES line palette.
+    candlesSeries = chart.addCandlestickSeries({
+      upColor: '#00bfff',
+      downColor: '#f6465d',
+      borderVisible: false,
+      wickUpColor: '#00bfff',
+      wickDownColor: '#f6465d',
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'right',
+      visible: chartMode === 'candles',
+    });
+    if (yesCandles.length) candlesSeries.setData(yesCandles);
 
     // Reference price line (left scale, asset price)
     binanceLine = chart.addLineSeries({
@@ -484,6 +587,48 @@ import { initAuth } from './auth.js?v=5';
       pair.className = 'pair-alert hidden';
       chartContainer.appendChild(pair);
     }
+  }
+
+  // Push all current series + window lines into the chart. Called after a theme
+  // rebuild, a mode toggle, or a history restore.
+  function applyWindowLines() {
+    if (!chart || !windowInfo) return;
+    const startSec = Math.floor(windowInfo.startMs / 1000);
+    const closeSec = Math.floor(windowInfo.closeMs / 1000);
+    if (chart.__dipTop) chart.__dipTop.setData([{ time: startSec, value: 30 }, { time: closeSec, value: 30 }]);
+    if (chart.__dipBot) chart.__dipBot.setData([{ time: startSec, value: 25 }, { time: closeSec, value: 25 }]);
+  }
+
+  function applySeriesData() {
+    if (!chart) return;
+    if (yesLine) yesLine.setData(yesPrices);
+    if (noLine) noLine.setData(noPrices);
+    if (binanceLine) binanceLine.setData(binancePrices);
+    if (targetLine) targetLine.setData(targetPrices);
+    if (candlesSeries) candlesSeries.setData(yesCandles);
+    applyWindowLines();
+  }
+
+  function updateModeButton() {
+    const btn = document.getElementById('mode-btn');
+    if (!btn) return;
+    btn.classList.toggle('active', chartMode === 'candles');
+    btn.textContent = chartMode === 'candles' ? 'Candles' : 'Line';
+    btn.title = chartMode === 'candles'
+      ? 'Candlestick chart (1m YES %). Click for line chart.'
+      : 'Line chart. Click for candlesticks.';
+  }
+
+  function setChartMode(mode) {
+    chartMode = mode === 'candles' ? 'candles' : 'line';
+    try { localStorage.setItem(MODE_KEY, chartMode); } catch (_) {}
+    if (yesLine) yesLine.applyOptions({ visible: chartMode === 'line' });
+    if (noLine) noLine.applyOptions({ visible: chartMode === 'line' });
+    if (candlesSeries) candlesSeries.applyOptions({ visible: chartMode === 'candles' });
+    updateModeButton();
+    applySeriesData();
+    renderPrediction(orderbook);
+    renderPairAlert(orderbook);
   }
 
   // ========== YES/NO pair alert (converge / diverge) ==========
@@ -739,7 +884,6 @@ import { initAuth } from './auth.js?v=5';
   function startRefFeeds(productId) {
     closeRefFeeds();
     binancePrice = null;
-    binancePrices = [];
 
     const cfg = REF_FEEDS[productId];
     binancePriceEl.textContent = (cfg ? cfg.label : 'REF') + ' —';
@@ -792,6 +936,42 @@ import { initAuth } from './auth.js?v=5';
   }
 
   // ========== Kalshi data ==========
+  // Pull the current window's 1-minute candles from Kalshi and merge them with
+  // what is already on the chart. This gives the graph its "past → now" even on
+  // a fresh refresh, and fills the candlestick series with real OHLC.
+  async function backfillHistory(w) {
+    if (!w || !w.ticker) return;
+    try {
+      const endMs = Date.now();
+      const startMs = w.startMs || (w.closeMs - 15 * 60 * 1000);
+      const candles = await fetchCandlesticks(currentSeries, w.ticker, startMs, endMs);
+      if (!candles.length) return;
+
+      const byTime = new Map(yesCandles.map(c => [c.time, c]));
+      for (const c of candles) byTime.set(c.time, c);
+      yesCandles = [...byTime.values()].sort((a, b) => a.time - b.time).slice(-CANDLE_MAX);
+
+      // Seed the line series from candle closes for any minute we don't have.
+      const haveMinute = new Set(yesPrices.map(p => Math.floor(p.time / 60)));
+      let added = 0;
+      for (const c of candles) {
+        if (haveMinute.has(Math.floor(c.time / 60))) continue;
+        yesPrices.push({ time: c.time, value: +c.close.toFixed(2) });
+        noPrices.push({ time: c.time, value: +(100 - c.close).toFixed(2) });
+        haveMinute.add(Math.floor(c.time / 60));
+        added++;
+      }
+      if (added) {
+        yesPrices.sort((a, b) => a.time - b.time);
+        noPrices.sort((a, b) => a.time - b.time);
+      }
+      applySeriesData();
+      saveHist(true);
+    } catch (e) {
+      console.error('backfill error', e);
+    }
+  }
+
   async function loadMarketWindow() {
     try {
       const wins = await fetchOpenMarkets(currentSeries, 20);
@@ -810,27 +990,25 @@ import { initAuth } from './auth.js?v=5';
 
       renderTargetLine();
 
-      // Dip bands on YES% scale (25 and 30)
-      if (chart) {
+      // Dip bands + dashed yellow target line, then restore the window's history
+      // from Kalshi so a refresh does not start with an empty graph.
+      applyWindowLines();
+      if (windowInfo.target != null) {
         const startSec = Math.floor(windowInfo.startMs / 1000);
         const closeSec = Math.floor(windowInfo.closeMs / 1000);
-        chart.__dipTop.setData([{ time: startSec, value: 30 }, { time: closeSec, value: 30 }]);
-        chart.__dipBot.setData([{ time: startSec, value: 25 }, { time: closeSec, value: 25 }]);
-
-        // Dashed yellow target line at the settlement reference price
-        if (windowInfo.target != null) {
-          targetPrices = [
-            { time: startSec, value: windowInfo.target },
-            { time: closeSec, value: windowInfo.target },
-          ];
-          targetLine.setData(targetPrices);
-        } else {
-          targetPrices = [];
-          targetLine.setData([]);
-        }
+        targetPrices = [
+          { time: startSec, value: windowInfo.target },
+          { time: closeSec, value: windowInfo.target },
+        ];
+        if (targetLine) targetLine.setData(targetPrices);
+      } else {
+        targetPrices = [];
+        if (targetLine) targetLine.setData([]);
       }
 
+      await backfillHistory(w);
       await poll();
+      saveHist(true);
     } catch (e) {
       console.error('loadMarketWindow error', e);
       setStatus(false, e.message || 'Market load failed');
@@ -875,7 +1053,20 @@ import { initAuth } from './auth.js?v=5';
           yesPrices.push({ time: nowSec, value: yesPct });
           if (yesPrices.length > MAX_POINTS) yesPrices.shift();
         }
-        yesLine.setData(yesPrices);
+        if (yesLine) yesLine.setData(yesPrices);
+
+        // 1-minute candlestick bucket for the current bar
+        const bucket = Math.floor(nowSec / 60) * 60;
+        const lastC = yesCandles[yesCandles.length - 1];
+        if (lastC && lastC.time === bucket) {
+          lastC.high = Math.max(lastC.high, yesPct);
+          lastC.low = Math.min(lastC.low, yesPct);
+          lastC.close = yesPct;
+        } else {
+          yesCandles.push({ time: bucket, open: yesPct, high: yesPct, low: yesPct, close: yesPct });
+          if (yesCandles.length > CANDLE_MAX) yesCandles.shift();
+        }
+        if (candlesSeries) candlesSeries.setData(yesCandles);
       }
       if (noPct != null) {
         if (noPrices.length && noPrices[noPrices.length - 1].time === nowSec) {
@@ -884,7 +1075,7 @@ import { initAuth } from './auth.js?v=5';
           noPrices.push({ time: nowSec, value: noPct });
           if (noPrices.length > MAX_POINTS) noPrices.shift();
         }
-        noLine.setData(noPrices);
+        if (noLine) noLine.setData(noPrices);
       }
 
       // Window timer
@@ -924,6 +1115,7 @@ import { initAuth } from './auth.js?v=5';
 
       lastUpdateEl.textContent = new Date().toLocaleTimeString();
       setStatus(true, 'Live');
+      saveHist();
     } catch (e) {
       console.error('poll error', e);
       setStatus(false, 'Poll error');
@@ -1239,10 +1431,7 @@ import { initAuth } from './auth.js?v=5';
     document.documentElement.style.setProperty('--text-secondary', isDark ? '#848e9c' : '#707a8a');
     document.documentElement.style.setProperty('--hover', isDark ? '#1e2329' : '#eaecef');
     createChart();
-    if (yesPrices.length) yesLine.setData(yesPrices);
-    if (noPrices.length) noLine.setData(noPrices);
-    if (binancePrices.length) binanceLine.setData(binancePrices);
-    if (targetPrices.length) targetLine.setData(targetPrices);
+    applySeriesData();
     applyZoom(currentZoom);
     renderOrderbook(orderbook);
   });
@@ -1276,7 +1465,9 @@ import { initAuth } from './auth.js?v=5';
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') poll();
+    else saveHist(true);
   });
+  window.addEventListener('pagehide', () => saveHist(true));
 
   // ========== Chart zoom (single button + dropdown) ==========
   const zoomBtn = document.getElementById('zoom-btn');
@@ -1295,6 +1486,15 @@ import { initAuth } from './auth.js?v=5';
     applyZoom(item.dataset.zoom);
     zoomDropdown.classList.add('hidden');
   });
+
+  // ========== Chart mode (line / candlesticks) ==========
+  const modeBtn = document.getElementById('mode-btn');
+  if (modeBtn) {
+    modeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setChartMode(chartMode === 'candles' ? 'line' : 'candles');
+    });
+  }
 
   function applyZoom(range) {
     if (!chart) return;
@@ -1322,16 +1522,20 @@ import { initAuth } from './auth.js?v=5';
   symbolDropdown.addEventListener('click', (e) => {
     const item = e.target.closest('.dropdown-item');
     if (!item) return;
+    saveHist(true);
     currentSeries = item.dataset.series;
     currentSymbolEl.textContent = item.dataset.label || currentSeries;
     yesPrices = [];
     noPrices = [];
     binancePrices = [];
+    yesCandles = [];
     targetPrices = [];
     predModel.pending = [];
     pairState = 'none';
+    restoreHist();
     const cfg = SERIES_MAP[currentSeries];
     if (cfg) startRefFeeds(cfg.product);
+    if (chart) applySeriesData();
     symbolDropdown.classList.add('hidden');
     loadMarketWindow();
   });
@@ -1342,7 +1546,11 @@ import { initAuth } from './auth.js?v=5';
   });
 
   // ========== Init ==========
+  replayHistory();
+  restoreHist();
   createChart();
+  updateModeButton();
+  applySeriesData();
   const cfg = SERIES_MAP[currentSeries];
   if (cfg) startRefFeeds(cfg.product);
   loadMarketWindow();

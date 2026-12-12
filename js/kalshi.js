@@ -245,6 +245,36 @@ export async function fetchOrderbook(ticker) {
   return ob;
 }
 
+/**
+ * 1-minute OHLC candles for a market, in YES cents (0-100).
+ * Kalshi returns `end_period_ts` (seconds) plus dollar-string OHLC fields; the
+ * candle's chart time is the start of its minute.
+ */
+export async function fetchCandlesticks(seriesTicker, marketTicker, startMs, endMs) {
+  const start = Math.floor(startMs / 1000);
+  const end = Math.floor(endMs / 1000);
+  const path = `/series/${encodeURIComponent(seriesTicker)}/markets/${encodeURIComponent(marketTicker)}/candlesticks?start_ts=${start}&end_ts=${end}&period_interval=1`;
+  const data = await kalshiGet(path);
+  return (data.candlesticks || [])
+    .map(c => {
+      const p = c.price || {};
+      const open = num(p.open_dollars);
+      const high = num(p.high_dollars);
+      const low = num(p.low_dollars);
+      const close = num(p.close_dollars);
+      const ts = num(c.end_period_ts);
+      if (open == null || high == null || low == null || close == null || ts == null) return null;
+      return {
+        time: ts - 60,
+        open: +(open * 100).toFixed(2),
+        high: +(high * 100).toFixed(2),
+        low: +(low * 100).toFixed(2),
+        close: +(close * 100).toFixed(2),
+      };
+    })
+    .filter(Boolean);
+}
+
 export async function fetchOpenMarkets(seriesTicker = 'KXBTC15M', limit = 20) {
   const data = await kalshiGet(`/markets?status=open&series_ticker=${encodeURIComponent(seriesTicker)}&limit=${limit}`);
   const now = Date.now();
