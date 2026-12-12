@@ -111,6 +111,7 @@ import { initAuth } from './auth.js?v=5';
   let predUp = null;   // smoothed probability of an upward move (0..1)
   let predSide = 0;    // +1 showing "spike", -1 showing "drop" (hysteresis)
   let predConfident = false; // true when the displayed call is above the 55% floor
+  let predImbalance = 0;     // last top-5 order-book imbalance (feature for retraining)
   let lastMissUntil = 0;
   let pairState = 'none'; // none | watch | collide | split
 
@@ -133,26 +134,55 @@ import { initAuth } from './auth.js?v=5';
       if (m && typeof m === 'object') {
         return {
           bias: (m.bias && typeof m.bias === 'object') ? m.bias : {},
+          weights: (m.weights && typeof m.weights === 'object') ? m.weights : {},
           pending: Array.isArray(m.pending) ? m.pending : [],
           log: Array.isArray(m.log) ? m.log : [],
         };
       }
     } catch (_) {}
-    return { bias: {}, pending: [], log: [] };
+    return { bias: {}, weights: {}, pending: [], log: [] };
   }
 
   function savePredModel() {
     try { localStorage.setItem(PRED_KEY, JSON.stringify(predModel)); } catch (_) {}
   }
 
-  function predBias(series) {
-    const b = Number(predModel.bias[series]);
-    return isFinite(b) ? Math.max(-1.2, Math.min(1.2, b)) : 0;
+  function clampNum(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
   }
 
-  function calibrate(p, bias) {
-    const logit = Math.log(p / (1 - p)) + bias;
-    return 1 / (1 + Math.exp(-logit));
+  // Per-series online logistic model: pUp = sigmoid(w0 + w1 * imbalance).
+  // w0 is the bias, w1 is how much order-book imbalance is trusted (it can flip
+  // sign, which is how the model corrects a wrong-direction read).
+  function modelWeights(series) {
+    const w = predModel.weights && predModel.weights[series];
+    if (w && isFinite(w.w0) && isFinite(w.w1)) {
+      return { w0: Number(w.w0), w1: Number(w.w1), n: Number(w.n) || 0 };
+    }
+    // Migrate the old single-number bias into the new model's intercept.
+    const legacy = Number(predModel.bias && predModel.bias[series]);
+    return { w0: isFinite(legacy) ? clampNum(legacy, -1.2, 1.2) : 0, w1: 1.8, n: 0 };
+  }
+
+  function modelProb(series, imbalance) {
+    const { w0, w1 } = modelWeights(series);
+    const x = clampNum(imbalance || 0, -1, 1);
+    return 1 / (1 + Math.exp(-(w0 + w1 * x)));
+  }
+
+  // Online logistic update. Wrong calls take a much bigger step than right ones,
+  // so the model is retrained mainly by its mistakes (bias + imbalance weight).
+  function trainWeights(series, imbalance, y, wrong) {
+    const w = modelWeights(series);
+    const x = clampNum(imbalance || 0, -1, 1);
+    const p = 1 / (1 + Math.exp(-(w.w0 + w.w1 * x)));
+    const lr = wrong ? 0.22 : 0.05;
+    const err = y - p;
+    w.w0 = clampNum(w.w0 + lr * err, -1.8, 1.8);
+    w.w1 = clampNum(w.w1 + lr * err * x, -3.5, 3.5);
+    w.n += 1;
+    if (!predModel.weights) predModel.weights = {};
+    predModel.weights[series] = { w0: +w.w0.toFixed(4), w1: +w.w1.toFixed(4), n: w.n };
   }
 
   function recordOutcome(series, snap, hit, movePct, manual) {
@@ -214,9 +244,8 @@ import { initAuth } from './auth.js?v=5';
       const predUpDir = s.pUp >= 0.5;
       const hit = up === predUpDir;
       const y = up ? 1 : 0;
-      let b = predBias(s.series);
-      b += 0.12 * (y - s.pUp); // logistic gradient step
-      predModel.bias[s.series] = Math.max(-1.2, Math.min(1.2, b));
+      // Retrain the series model. Wrong calls move it hard; right calls barely.
+      trainWeights(s.series, s.imbalance, y, hit === false);
       recordOutcome(s.series, s, hit, move * 100, false);
     }
     savePredModel();
@@ -230,9 +259,11 @@ import { initAuth } from './auth.js?v=5';
     const series = currentSeries;
     const last = predModel.pending.pop(); // newest snapshot if available
     const pUp = last ? last.pUp : predUp;
-    let b = predBias(series);
-    b += 0.3 * ((pUp >= 0.5 ? 0 : 1) - pUp);
-    predModel.bias[series] = Math.max(-1.2, Math.min(1.2, b));
+    // The caller flagged this call as wrong, so the true direction is the
+    // opposite of the vote. Retrain the series model with a full-size step.
+    const truth = pUp >= 0.5 ? 0 : 1;
+    const imb = last && last.imbalance != null ? last.imbalance : predImbalance;
+    trainWeights(series, imb, truth, true);
 
     recordOutcome(series, {
       pUp,
@@ -270,7 +301,8 @@ import { initAuth } from './auth.js?v=5';
     }
     predStatsEl.textContent = `Pred: ${c.rate}% · ${c.hits}/${c.total}`;
     predStatsEl.className = 'win-pred-score ' + (c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid');
-    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Misses retrain the odds; click ↺ wrong to correct one manually.`;
+    const w = modelWeights(currentSeries);
+    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Every wrong call retrains this series' model (${w.n} updates · direction weight ${w.w1.toFixed(2)}). Click ↺ wrong to force-correct one manually.`;
   }
 
   function renderPredSummary() {
@@ -531,8 +563,8 @@ import { initAuth } from './auth.js?v=5';
     if (ob.yesPct() == null || !(bidVol > 0) || !(askVol > 0)) { el.classList.add('hidden'); return; }
 
     const imbalance = (bidVol - askVol) / total;
-    const baseP = Math.max(0.05, Math.min(0.95, 0.5 + 0.45 * imbalance));
-    const raw = calibrate(baseP, predBias(currentSeries));
+    predImbalance = imbalance;
+    const raw = modelProb(currentSeries, imbalance);
     predUp = predUp == null ? raw : predUp + 0.3 * (raw - predUp);
 
     // Keep the previous direction until the smoothed odds clearly flip
@@ -583,6 +615,7 @@ import { initAuth } from './auth.js?v=5';
         t: now,
         series: currentSeries,
         pUp: predUp,
+        imbalance: predImbalance,
         ref: binancePrice,
         yesPct: orderbook ? orderbook.yesPct() : null,
       });
