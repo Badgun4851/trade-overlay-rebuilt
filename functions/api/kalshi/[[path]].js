@@ -60,6 +60,8 @@ export async function onRequest(context) {
   const authKey = request.headers.get('KALSHI-ACCESS-KEY');
   const body = (method === 'POST' || method === 'DELETE') ? await request.text() : undefined;
 
+  let lastMiss = null; // keep the last non-ok upstream response (usually a 404)
+
   for (const base of UPSTREAMS) {
     try {
       const headers = { Accept: 'application/json' };
@@ -86,10 +88,22 @@ export async function onRequest(context) {
           },
         });
       }
-      // Public read failed on this mirror — try the next one.
+      // Public read failed on this mirror. Keep the 4xx (e.g. unknown ticker)
+      // so callers see Kalshi's real status instead of a misleading 502, then
+      // try the next mirror.
+      if (upstream.status >= 400 && upstream.status < 500) {
+        lastMiss = { status: upstream.status, text };
+      }
     } catch (_) {
       // network error — try the next upstream
     }
+  }
+
+  if (lastMiss) {
+    return new Response(lastMiss.text, {
+      status: lastMiss.status,
+      headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    });
   }
 
   return json({ error: 'kalshi upstream unavailable', path: suffix }, 502);
