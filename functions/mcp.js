@@ -121,7 +121,6 @@ const TOOLS = [
       type: 'object',
       properties: {
         days: { type: 'number', description: 'Look-back window in days (1-14)', default: 1 },
-        series: { type: 'string', description: 'Optional series filter: KXBTC15M, KXETH15M or KXSOL15M' },
       },
     },
   },
@@ -539,23 +538,29 @@ function confidenceBucket(pct) {
 async function listJournalSnapshots(env) {
   if (!env.VAULT) throw new Error('Vault not configured');
   const out = [];
+  const byClient = new Map();
   let cursor;
   do {
     const page = await env.VAULT.list({ prefix: REVIEW_PREFIX, cursor, limit: 1000 });
     for (const k of page.keys) {
-      if (out.length >= 200) break;
       const v = await env.VAULT.get(k.name, { type: 'json' });
-      if (v) out.push(v);
+      if (!v || !v.clientId) continue;
+      const prev = byClient.get(v.clientId);
+      // Legacy keys were one-per-series and held the same log; keep only the
+      // newest snapshot for each browser so calls are never counted twice.
+      if (!prev || (Number(v.updatedAt) || 0) >= (Number(prev.updatedAt) || 0)) {
+        byClient.set(v.clientId, v);
+      }
     }
     cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor && out.length < 200);
+  } while (cursor && byClient.size < 200);
+  for (const v of byClient.values()) out.push(v);
   return out;
 }
 
 async function getPredictionReview(env, args) {
   const a = args || {};
   const days = Math.max(1, Math.min(14, Number(a.days) || 1));
-  const wantSeries = SERIES.includes(a.series) ? a.series : null;
   const cutoff = Date.now() - days * 86400000;
   const snaps = await listJournalSnapshots(env);
 
@@ -568,7 +573,9 @@ async function getPredictionReview(env, args) {
 
   for (const snap of snaps) {
     if (!snap || !isFinite(snap.updatedAt) || snap.updatedAt < cutoff) continue;
-    if (wantSeries && snap.series !== wantSeries) continue;
+    const hasLog = Array.isArray(snap.log) && snap.log.length > 0;
+    const hasDaily = snap.daily && Object.keys(snap.daily).length > 0;
+    if (!hasLog && !hasDaily) continue; // empty snapshots (smoke tests, idle tabs)
     totals.clients += 1;
     latest = Math.max(latest, snap.updatedAt);
     if (snap.weights && Object.keys(snap.weights).length) {
@@ -591,7 +598,6 @@ async function getPredictionReview(env, args) {
       totals.miss += Number(b.miss) || 0;
       totals.paper += Number(b.paper) || 0;
       for (const [s, v] of Object.entries(b.series || {})) {
-        if (wantSeries && s !== wantSeries) continue;
         const t = bySeries[s] || (bySeries[s] = { n: 0, hits: 0, miss: 0 });
         t.n += Number(v.n) || 0;
         t.hits += Number(v.hits) || 0;
@@ -608,7 +614,6 @@ async function getPredictionReview(env, args) {
     for (const r of (snap.log || [])) {
       if (!r || !isFinite(r.t) || r.t < cutoff) continue;
       const series = r.s || snap.series;
-      if (wantSeries && series !== wantSeries) continue;
       recent.push({ ...r, series });
       if (hadDaily || typeof r.hit !== 'boolean') continue;
       // Older snapshot without daily roll-up: derive the summary from rows.
@@ -664,7 +669,6 @@ async function getPredictionReview(env, args) {
 
   const reviewedWeights = {};
   for (const s of SERIES) {
-    if (wantSeries && s !== wantSeries) continue;
     const stored = await env.VAULT.getWithMetadata(MODEL_PREFIX + s, { type: 'text' });
     let model = null;
     if (stored.value) {
