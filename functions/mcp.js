@@ -9,9 +9,14 @@
  *   or X-MCP-Token: <token>
  *   or ?token=<token> on the URL (for clients that cannot send headers)
  *
- * Tools (read-only — no order placement, no private key ever involved):
+ * Tools (no order placement, no private key ever involved):
  *   list_markets, get_orderbook, get_window, get_prediction,
- *   get_reference_price, get_dip_signal, vault_list, vault_get, get_knowledge
+ *   get_reference_price, get_dip_signal, vault_list, vault_get, get_knowledge,
+ *   get_prediction_review, submit_model_update
+ *
+ * get_prediction_review + submit_model_update are the daily review loop: the
+ * dashboard syncs its right/wrong call log to KV, Claude reads it here and can
+ * write reviewed calibration weights back (no orders, only model numbers).
  */
 
 const KALSHI_BASES = [
@@ -20,8 +25,11 @@ const KALSHI_BASES = [
 ];
 
 const PROTOCOL_VERSION = '2025-06-18';
-const SERVER_INFO = { name: 'kalshi-scalp-mcp', version: '1.0.0' };
+const SERVER_INFO = { name: 'kalshi-scalp-mcp', version: '1.1.0' };
 const KEY_PREFIX = 'v1:';
+const REVIEW_PREFIX = 'pred:journal:';
+const MODEL_PREFIX = 'pred:model:';
+const SERIES = ['KXBTC15M', 'KXETH15M', 'KXSOL15M'];
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -104,6 +112,32 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: { topic: { type: 'string', description: 'e.g. prediction-playbook, brti-60s-settlement' } },
+    },
+  },
+  {
+    name: 'get_prediction_review',
+    description: 'Daily review packet: the dashboard\'s right/wrong prediction calls with confidence buckets, per-series accuracy, paper P&L, feature averages for hits vs misses, and recent misses. Run this once a day before deciding whether to recalibrate.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'number', description: 'Look-back window in days (1-14)', default: 1 },
+        series: { type: 'string', description: 'Optional series filter: KXBTC15M, KXETH15M or KXSOL15M' },
+      },
+    },
+  },
+  {
+    name: 'submit_model_update',
+    description: 'Write reviewed calibration back to the dashboard prediction model. Only model numbers are written (w0 bias, w1 order flow, w2 YES momentum, w3 spot momentum); no orders or keys. The dashboard applies a newer version on its next load.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        series: { type: 'string', enum: SERIES, description: 'Series to update', default: 'KXBTC15M' },
+        w0: { type: 'number', description: 'Intercept / bias (-1.8 to 1.8)' },
+        w1: { type: 'number', description: 'Order-flow imbalance weight (-3.5 to 3.5)' },
+        w2: { type: 'number', description: 'YES% 60s momentum weight (-2.5 to 2.5)' },
+        w3: { type: 'number', description: 'Spot 60s momentum weight (-2.5 to 2.5)' },
+        note: { type: 'string', description: 'Short reason for the change, stored with the model' },
+      },
     },
   },
 ];
@@ -481,6 +515,249 @@ async function getKnowledge(env, topic) {
   };
 }
 
+function clampNum(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function hitRatePct(t) {
+  const n = t ? (t.n != null ? t.n : t.calls) : 0;
+  return n ? Math.round((t.hits / n) * 100) : null;
+}
+
+function avgOrNull(arr) {
+  return arr && arr.length ? +(arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(4) : null;
+}
+
+function confidenceBucket(pct) {
+  if (pct == null) return null;
+  if (pct <= 60) return '56-60';
+  if (pct <= 70) return '61-70';
+  if (pct <= 80) return '71-80';
+  return '81-100';
+}
+
+async function listJournalSnapshots(env) {
+  if (!env.VAULT) throw new Error('Vault not configured');
+  const out = [];
+  let cursor;
+  do {
+    const page = await env.VAULT.list({ prefix: REVIEW_PREFIX, cursor, limit: 1000 });
+    for (const k of page.keys) {
+      if (out.length >= 200) break;
+      const v = await env.VAULT.get(k.name, { type: 'json' });
+      if (v) out.push(v);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor && out.length < 200);
+  return out;
+}
+
+async function getPredictionReview(env, args) {
+  const a = args || {};
+  const days = Math.max(1, Math.min(14, Number(a.days) || 1));
+  const wantSeries = SERIES.includes(a.series) ? a.series : null;
+  const cutoff = Date.now() - days * 86400000;
+  const snaps = await listJournalSnapshots(env);
+
+  const totals = { clients: 0, calls: 0, hits: 0, miss: 0, paper: 0 };
+  const bySeries = {};
+  const buckets = {};
+  const recent = [];
+  const clientModels = [];
+  let latest = 0;
+
+  for (const snap of snaps) {
+    if (!snap || !isFinite(snap.updatedAt) || snap.updatedAt < cutoff) continue;
+    if (wantSeries && snap.series !== wantSeries) continue;
+    totals.clients += 1;
+    latest = Math.max(latest, snap.updatedAt);
+    if (snap.weights && Object.keys(snap.weights).length) {
+      clientModels.push({
+        clientId: snap.clientId,
+        series: snap.series,
+        weights: snap.weights,
+        updatedAt: new Date(snap.updatedAt).toISOString(),
+      });
+    }
+
+    const daily = snap.daily && typeof snap.daily === 'object' ? snap.daily : {};
+    let hadDaily = false;
+    for (const [day, b] of Object.entries(daily)) {
+      const end = Date.parse(day + 'T23:59:59.999Z');
+      if (!isFinite(end) || end < cutoff) continue;
+      hadDaily = true;
+      totals.calls += Number(b.n) || 0;
+      totals.hits += Number(b.hits) || 0;
+      totals.miss += Number(b.miss) || 0;
+      totals.paper += Number(b.paper) || 0;
+      for (const [s, v] of Object.entries(b.series || {})) {
+        if (wantSeries && s !== wantSeries) continue;
+        const t = bySeries[s] || (bySeries[s] = { n: 0, hits: 0, miss: 0 });
+        t.n += Number(v.n) || 0;
+        t.hits += Number(v.hits) || 0;
+        t.miss += Number(v.miss) || 0;
+      }
+      for (const [k, v] of Object.entries(b.buckets || {})) {
+        const t = buckets[k] || (buckets[k] = { n: 0, hits: 0, miss: 0 });
+        t.n += Number(v.n) || 0;
+        t.hits += Number(v.hits) || 0;
+        t.miss += Number(v.miss) || 0;
+      }
+    }
+
+    for (const r of (snap.log || [])) {
+      if (!r || !isFinite(r.t) || r.t < cutoff) continue;
+      const series = r.s || snap.series;
+      if (wantSeries && series !== wantSeries) continue;
+      recent.push({ ...r, series });
+      if (hadDaily || typeof r.hit !== 'boolean') continue;
+      // Older snapshot without daily roll-up: derive the summary from rows.
+      totals.calls += 1;
+      if (r.hit) totals.hits += 1; else totals.miss += 1;
+      if (r.paper && isFinite(r.paper.pnl)) totals.paper += Number(r.paper.pnl) || 0;
+      const st = bySeries[series] || (bySeries[series] = { n: 0, hits: 0, miss: 0 });
+      st.n += 1;
+      if (r.hit) st.hits += 1; else st.miss += 1;
+      const bk = confidenceBucket(r.start);
+      if (bk) {
+        const bt = buckets[bk] || (buckets[bk] = { n: 0, hits: 0, miss: 0 });
+        bt.n += 1;
+        if (r.hit) bt.hits += 1; else bt.miss += 1;
+      }
+    }
+  }
+
+  const hitFeats = { imb: [], yesMom: [], refMom: [] };
+  const missFeats = { imb: [], yesMom: [], refMom: [] };
+  for (const r of recent) {
+    if (!r.feats || typeof r.feats !== 'object') continue;
+    const target = r.hit === true ? hitFeats : r.hit === false ? missFeats : null;
+    if (!target) continue;
+    for (const k of ['imb', 'yesMom', 'refMom']) {
+      if (isFinite(r.feats[k])) target[k].push(Number(r.feats[k]));
+    }
+  }
+
+  const recentMisses = recent
+    .filter(r => r.hit === false)
+    .sort((a, b) => b.t - a.t)
+    .slice(0, 20)
+    .map(r => ({
+      t: new Date(r.t).toISOString(),
+      series: r.series,
+      confidencePct: r.start,
+      direction: r.dir,
+      movePct: r.movePct,
+      paperPnl: r.paper ? r.paper.pnl : null,
+      feats: r.feats || null,
+    }));
+
+  const seriesOut = {};
+  for (const [s, t] of Object.entries(bySeries)) {
+    seriesOut[s] = { calls: t.n, hits: t.hits, miss: t.miss, hitRatePct: hitRatePct(t) };
+  }
+  const calibration = {};
+  for (const k of ['56-60', '61-70', '71-80', '81-100']) {
+    const t = buckets[k];
+    calibration[k] = t ? { calls: t.n, hits: t.hits, miss: t.miss, hitRatePct: hitRatePct(t) } : null;
+  }
+
+  const reviewedWeights = {};
+  for (const s of SERIES) {
+    if (wantSeries && s !== wantSeries) continue;
+    const stored = await env.VAULT.getWithMetadata(MODEL_PREFIX + s, { type: 'text' });
+    let model = null;
+    if (stored.value) {
+      try { model = JSON.parse(stored.value); } catch (_) { model = null; }
+    }
+    reviewedWeights[s] = model;
+  }
+
+  return {
+    windowDays: days,
+    generatedAt: new Date().toISOString(),
+    latestSnapshotAt: latest ? new Date(latest).toISOString() : null,
+    totals: {
+      clients: totals.clients,
+      calls: totals.calls,
+      hits: totals.hits,
+      miss: totals.miss,
+      accuracyPct: hitRatePct(totals),
+      paperPnl: +totals.paper.toFixed(2),
+    },
+    bySeries: seriesOut,
+    calibrationByConfidence: calibration,
+    featureContrast: {
+      hits: { imb: avgOrNull(hitFeats.imb), yesMom: avgOrNull(hitFeats.yesMom), refMom: avgOrNull(hitFeats.refMom) },
+      miss: { imb: avgOrNull(missFeats.imb), yesMom: avgOrNull(missFeats.yesMom), refMom: avgOrNull(missFeats.refMom) },
+      note: 'Compare hit vs miss averages. A signal only has edge when its hit average is clearly better aligned with the voted direction than its miss average.',
+    },
+    recentMisses,
+    dashboardWeights: clientModels.slice(-20),
+    reviewedWeights,
+    reviewChecklist: [
+      'Check calibration first: 56-60% calls should land near 50/50; 71%+ should be clearly above 60%.',
+      'Compare hit vs miss feature averages: if a signal does not separate hits from misses, its weight should shrink.',
+      'Read recent misses for repeated patterns (same direction, same minute of the window, same momentum sign).',
+      'Change weights only when a pattern repeats across at least 20 calls; smaller samples overfit.',
+      'Write the result back with submit_model_update for that series and a short note.',
+    ],
+    howToWriteBack: 'submit_model_update({series, w0, w1, w2, w3, note}). Ranges: w0 -1.8..1.8, w1 -3.5..3.5, w2/w3 -2.5..2.5. The dashboard applies the newest version on its next load.',
+    dailyRoutine: 'Once a day: call get_prediction_review({days:1}), inspect the packet, then submit_model_update only when a signal is clearly miscalibrated. This is a Claude Desktop routine, not a server-side cron.',
+  };
+}
+
+async function submitModelUpdate(env, args) {
+  if (!env.VAULT) throw new Error('Vault not configured');
+  const a = args || {};
+  const series = SERIES.includes(a.series) ? a.series : 'KXBTC15M';
+  const key = MODEL_PREFIX + series;
+  const prev = (await env.VAULT.get(key, { type: 'json' })) || {};
+  const pick = (v, fallback, lo, hi) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clampNum(n, lo, hi) : fallback;
+  };
+  const hasWeight = ['w0', 'w1', 'w2', 'w3'].some(k => Number.isFinite(Number(a[k])));
+  const note = String(a.note || '').slice(0, 500);
+  if (!hasWeight && !note) throw new Error('Provide at least one weight (w0-w3) or a note.');
+
+  const model = {
+    w0: pick(a.w0, Number.isFinite(Number(prev.w0)) ? Number(prev.w0) : 0, -1.8, 1.8),
+    w1: pick(a.w1, Number.isFinite(Number(prev.w1)) ? Number(prev.w1) : 1.8, -3.5, 3.5),
+    w2: pick(a.w2, Number.isFinite(Number(prev.w2)) ? Number(prev.w2) : 0, -2.5, 2.5),
+    w3: pick(a.w3, Number.isFinite(Number(prev.w3)) ? Number(prev.w3) : 0, -2.5, 2.5),
+    version: Date.now(),
+    updatedAt: new Date().toISOString(),
+    source: 'claude-desktop-review',
+    note: note || String(prev.note || ''),
+  };
+
+  await env.VAULT.put(key, JSON.stringify(model), {
+    metadata: { updatedAt: model.version, series },
+  });
+
+  const hkey = `pred:review:${series}`;
+  const history = (await env.VAULT.get(hkey, { type: 'json' })) || [];
+  history.unshift({
+    version: model.version,
+    updatedAt: model.updatedAt,
+    w0: model.w0,
+    w1: model.w1,
+    w2: model.w2,
+    w3: model.w3,
+    note: model.note,
+  });
+  await env.VAULT.put(hkey, JSON.stringify(history.slice(0, 20)));
+
+  return {
+    ok: true,
+    series,
+    model,
+    appliedOnNextLoad: true,
+    note: 'The dashboard picks this up on its next load (or within 30s when a tab becomes visible).',
+  };
+}
+
 async function callTool(env, name, args) {
   const a = args || {};
   switch (name) {
@@ -502,6 +779,10 @@ async function callTool(env, name, args) {
       return vaultGet(env, a.key);
     case 'get_knowledge':
       return getKnowledge(env, a.topic);
+    case 'get_prediction_review':
+      return getPredictionReview(env, a);
+    case 'submit_model_update':
+      return submitModelUpdate(env, a);
     default:
       throw new Error('Unknown tool: ' + name);
   }
@@ -523,7 +804,7 @@ async function handleMessage(msg, env) {
         protocolVersion: requested || PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER_INFO,
-        instructions: 'Read-only Kalshi 15m scalp tools. Predictions at or below 55% are not actionable. No order placement tools are exposed.',
+        instructions: 'Kalshi 15m scalp tools. Predictions at or below 55% are not actionable. No order placement tools are exposed. For the daily review loop call get_prediction_review, then optionally submit_model_update with reviewed weights for one series.',
       },
     };
   }
