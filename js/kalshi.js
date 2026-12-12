@@ -147,9 +147,12 @@ async function signedFetch(method, path, body) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
   if (!res.ok) {
-    const detail = data && (data.error || data.message)
-      ? (data.error || data.message) + (data.details ? ` — ${JSON.stringify(data.details)}` : '')
-      : String(text || res.status);
+    // Kalshi nests errors as { error: { code, message, details } }
+    const e = (data && data.error) || data;
+    const detail = e && typeof e === 'object'
+      ? [e.code, e.message, e.details].filter(Boolean)
+          .map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' — ') || JSON.stringify(e)
+      : String(e || text || res.status);
     const err = new Error(`Kalshi HTTP ${res.status}: ${detail}`);
     err.status = res.status;
     throw err;
