@@ -335,7 +335,7 @@ import { initAuth } from './auth.js?v=5';
     }
     predLogEl.innerHTML = rows.map(r => {
       const time = new Date(r.t).toLocaleTimeString();
-      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong' : '—';
+      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong ↻' : '—';
       const move = r.movePct != null
         ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
         : (r.manual ? 'manual' : '—');
@@ -348,7 +348,7 @@ import { initAuth } from './auth.js?v=5';
         : '—';
       const paperCls = r.paper && r.paper.pnl > 0 ? 'good' : r.paper && r.paper.pnl < 0 ? 'bad' : '';
       return `
-        <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}">
+        <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}"${r.hit === false ? ' title="Wrong call — this retrained the series model"' : ''}>
           <span class="pred-time">${time}</span>
           <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir}</span>
           <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
