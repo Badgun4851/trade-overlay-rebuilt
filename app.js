@@ -1,0 +1,1920 @@
+import {
+  fetchOpenMarkets,
+  fetchOrderbook,
+  fetchCandlesticks,
+  placeOrderLive,
+  setTradingKey,
+  clearTradingKey,
+  loadTradingKey,
+  getTradingKeyInfo,
+  keyIdFromFilename,
+  verifyTradingKey,
+} from './kalshi.js?v=7';
+import { scalpEngine } from './scalper.js?v=5';
+import { initAuth } from './auth.js?v=5';
+
+/**
+ * Kalshi Scalp Overlay — main application.
+ *
+ * Kalshi = main scalping signal (YES% line chart, dip alerts, orderbook)
+ * Coinbase = live reference price (WebSocket, shown alongside on chart)
+ *
+ * Tabs:
+ *   Chart    — YES% line chart + Coinbase price reference + scalp dip alerts
+ *   Orderbook — live YES/NO bid/ask ladder from Kalshi
+ *   Scalp    — signal log with multipliers, P&L tracking, and order placement
+ */
+
+(function () {
+  'use strict';
+
+  // ========== Config ==========
+  const POLL_MS = 1000;      // Kalshi orderbook poll (live chart); skipped when the tab is hidden
+  const MAX_POINTS = 1800;   // chart history: 30 min at one point/second
+
+  // Series -> reference price product mapping (Coinbase/Kraken/Bitstamp)
+  const SERIES_MAP = {
+    KXBTC15M: { product: 'BTC-USD', label: 'BTC 15m' },
+    KXETH15M: { product: 'ETH-USD', label: 'ETH 15m' },
+    KXSOL15M: { product: 'SOL-USD', label: 'SOL 15m' },
+  };
+
+  // ========== DOM ==========
+  const chartContainer = document.getElementById('chart-container');
+  const tabBtns = document.querySelectorAll('.tab-btn');
+  const tabPanels = document.querySelectorAll('.tab-panel');
+
+  // Chart tab DOM
+  const currentSymbolEl = document.getElementById('current-symbol');
+  const symbolDropdown = document.getElementById('symbol-dropdown');
+  const yesPctEl = document.getElementById('yes-pct');
+  const noPctEl = document.getElementById('no-pct');
+  const yesMultEl = document.getElementById('yes-mult');
+  const noMultEl = document.getElementById('no-mult');
+  const binancePriceEl = document.getElementById('binance-price');
+  const scalpBanner = document.getElementById('scalp-banner');
+  const scalpTitle = document.getElementById('scalp-title');
+  const scalpDetail = document.getElementById('scalp-detail');
+  const scalpDismiss = document.getElementById('scalp-dismiss');
+  const windowTimerEl = document.getElementById('window-timer');
+  const windowTargetEl = document.getElementById('window-target');
+  const windowDipEl = document.getElementById('window-dip');
+  const connectionStatus = document.getElementById('connection-status');
+  const lastUpdateEl = document.getElementById('last-update');
+  const predStatsEl = document.getElementById('pred-stats');
+  const predWrongBtn = document.getElementById('pred-wrong');
+  const predLogEl = document.getElementById('pred-log');
+  const predSummaryEl = document.getElementById('pred-summary');
+  const pairGapEl = document.getElementById('pair-gap');
+
+  // Orderbook tab DOM
+  const obYesBids = document.getElementById('ob-yes-bids');
+  const obYesAsks = document.getElementById('ob-yes-asks');
+  const obBestYesBid = document.getElementById('ob-best-yes-bid');
+  const obBestYesAsk = document.getElementById('ob-best-yes-ask');
+  const obMid = document.getElementById('ob-mid');
+  const obSpread = document.getElementById('ob-spread');
+
+  // Scalp tab DOM
+  const scalpList = document.getElementById('scalp-list');
+  const scalpEnabledInput = document.getElementById('scalp-enabled');
+
+  // Trading panel DOM (scalp tab)
+  const keyIdInput = document.getElementById('key-id');
+  const keyFileInput = document.getElementById('key-file');
+  const keyStatusEl = document.getElementById('key-status');
+  const keyVerifyBtn = document.getElementById('key-verify');
+  const keyForgetBtn = document.getElementById('key-forget');
+  const liveModeInput = document.getElementById('live-mode');
+  const paperModeInput = document.getElementById('paper-mode');
+  const tradeAmountInput = document.getElementById('trade-amount');
+  const placeOrderBtn = document.getElementById('place-order-btn');
+  const tradeStatus = document.getElementById('trade-status');
+
+  // ========== State ==========
+  let currentSeries = 'KXBTC15M';
+  let currentTicker = null;
+  let windowInfo = null;
+  let orderbook = null;
+  let binancePrice = null;
+  let chart = null;
+  let yesLine = null;
+  let noLine = null;
+  let binanceLine = null;
+  let targetLine = null;
+  let yesPrices = [];
+  let noPrices = [];
+  let binancePrices = [];
+  let targetPrices = [];
+  let pollTimer = null;
+  let isDark = true;
+  let lastRolloverAt = 0;
+  let predUp = null;   // smoothed probability of an upward move (0..1)
+  let predSide = 0;    // +1 showing "spike", -1 showing "drop" (hysteresis)
+  let predConfident = false; // true when the displayed call is above the 55% floor
+  let predImbalance = 0;     // last top-5 order-book imbalance (feature for retraining)
+  let lastMissUntil = 0;
+  let pairState = 'none'; // none | watch | collide | split
+
+  // Chart history (survives refresh) + line/candlestick mode
+  const HIST_KEY = 'kalshi_chart_hist_v1';
+  const MODE_KEY = 'kalshi_chart_mode_v1';
+  const CANDLE_MAX = 720;        // 12h of 1-minute candles
+  let candlesSeries = null;
+  let yesCandles = [];           // {time, open, high, low, close} in YES %
+  let chartMode = (() => {
+    try { return localStorage.getItem(MODE_KEY) === 'candles' ? 'candles' : 'line'; }
+    catch (_) { return 'line'; }
+  })();
+  let histSaveAt = 0;
+
+  // ========== Prediction journal + self-correction ==========
+  // Every call is snapshot at most every 5s and scored against the reference
+  // price 30s later. Misses feed a per-series bias (online calibration) and are
+  // kept in localStorage so the odds keep improving and the history survives
+  // reloads.
+  // v2 key: older dashboard tabs (still on the previous bundle) keep rewriting
+  // v1 with their stale in-memory copy, which used to erase new fields such as
+  // daily roll-ups, the replay flag and the client id. Reading/writing v2 keeps
+  // this bundle's journal isolated from those stale tabs.
+  const PRED_KEY = 'kalshi_pred_journal_v2';
+  const PRED_LEGACY_KEY = 'kalshi_pred_journal_v1';
+  const PRED_CLIENT_KEY = 'kalshi_pred_client_v1';
+  const PRED_HORIZON_MS = 30000;
+  const PRED_LOG_MAX = 600;
+  const PRED_MOVE_EPS = 0.00005; // ignore moves under 0.005%
+  const PRED_MIN_PCT = 55;       // ignore 55% and below (no edge)
+  const MODEL_VERSION = 2;       // bump when the feature set changes
+  const SYNC_URL = '/api/pred/journal';
+  const REMOTE_MODEL_URL = '/api/pred/model';
+
+  let predModel = loadPredModel();
+
+  function makeClientId() {
+    const a = new Uint8Array(8);
+    try { crypto.getRandomValues(a); } catch (_) {}
+    return Array.from(a, x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Stable anonymous id so the daily review feed can keep this browser's log
+  // without asking anyone to sign in. Stored in its own key: an older dashboard
+  // tab can still rewrite the journal JSON with its stale in-memory copy, and we
+  // don't want that to rotate this browser's identity.
+  function readPredClientId() {
+    const ok = v => typeof v === 'string' && /^[a-z0-9]{6,40}$/i.test(v);
+    try {
+      const own = localStorage.getItem(PRED_CLIENT_KEY);
+      if (ok(own)) return own;
+    } catch (_) {}
+    if (ok(predModel.clientId)) return predModel.clientId; // migrate the old copy
+    return makeClientId();
+  }
+
+  let predClientId = readPredClientId();
+  predModel.clientId = predClientId;
+  try { localStorage.setItem(PRED_CLIENT_KEY, predClientId); } catch (_) {}
+  savePredModel();
+
+  function loadPredModel() {
+    const parse = key => {
+      try {
+        const m = JSON.parse(localStorage.getItem(key) || 'null');
+        if (m && typeof m === 'object') return m;
+      } catch (_) {}
+      return null;
+    };
+    // Prefer v2; fall back to the legacy v1 key once and migrate it forward.
+    const m = parse(PRED_KEY) || parse(PRED_LEGACY_KEY);
+    if (m) {
+      return {
+        ...m,
+        bias: (m.bias && typeof m.bias === 'object') ? m.bias : {},
+        weights: (m.weights && typeof m.weights === 'object') ? m.weights : {},
+        pending: Array.isArray(m.pending) ? m.pending : [],
+        log: Array.isArray(m.log) ? m.log : [],
+        daily: (m.daily && typeof m.daily === 'object') ? m.daily : {},
+        modelApplied: (m.modelApplied && typeof m.modelApplied === 'object') ? m.modelApplied : {},
+      };
+    }
+    return { bias: {}, weights: {}, pending: [], log: [], daily: {}, modelApplied: {} };
+  }
+
+  function savePredModel() {
+    try { localStorage.setItem(PRED_KEY, JSON.stringify(predModel)); } catch (_) {}
+  }
+
+  // One-time replay of calls logged before the learnable-imbalance model existed.
+  // Those rows carry the starting vote %, the direction and the result, so they
+  // can still recalibrate the per-series intercept (w0). Misses weigh more.
+  function replayHistory() {
+    if (predModel.replayed) return;
+    const rows = (predModel.log || []).filter(r => (r.hit === true || r.hit === false));
+    // Group the one-time correction by series and cap it. Replaying hundreds of
+    // old rows one step at a time used to over-correct the intercept.
+    const deltas = {};
+    const counts = {};
+    for (const r of rows) {
+      const series = r.series || currentSeries;
+      const start = isFinite(Number(r.start)) ? Number(r.start) : 50;
+      const pUp = isFinite(Number(r.pUp))
+        ? Number(r.pUp)
+        : (r.vote === true || r.dir === 'spike' ? Math.max(0.5, start / 100) : Math.min(0.5, 1 - start / 100));
+      const voteUp = (r.vote === true) || r.dir === 'spike' || (r.vote !== false && pUp >= 0.5);
+      // If the call was correct the move matched the vote; otherwise it inverted.
+      const truth = r.hit ? (voteUp ? 1 : 0) : (voteUp ? 0 : 1);
+      const lr = r.hit ? 0.03 : 0.10;
+      deltas[series] = (deltas[series] || 0) + lr * (truth - pUp);
+      counts[series] = (counts[series] || 0) + 1;
+    }
+    let trained = 0;
+    for (const series of Object.keys(deltas)) {
+      const w = modelWeights(series);
+      const step = clampNum(deltas[series], -0.75, 0.75);
+      w.w0 = clampNum(w.w0 + step, -1.8, 1.8);
+      predModel.weights[series] = {
+        w0: +w.w0.toFixed(4),
+        w1: +w.w1.toFixed(4),
+        w2: +(w.w2 || 0).toFixed(4),
+        w3: +(w.w3 || 0).toFixed(4),
+        n: w.n + counts[series],
+      };
+      predModel.bias[series] = +clampNum(w.w0, -1.2, 1.2).toFixed(4);
+      trained += counts[series];
+    }
+    predModel.replayed = true;
+    predModel.replayedAt = Date.now();
+    predModel.replayedCount = trained;
+    savePredModel();
+  }
+
+  // ========== Daily review sync (dashboard -> Claude Desktop -> model) ==========
+  // The browser is the only place that has the full call history, so it posts a
+  // compact snapshot to the private KV feed. Claude Desktop reads it through the
+  // MCP tool get_prediction_review and writes calibration back with
+  // submit_model_update; the dashboard applies that on the next load.
+  let lastSyncAt = 0;
+  let syncInFlight = false;
+  let lastRemoteModelAt = 0;
+
+  function renderSyncStatus() {
+    const el = document.getElementById('pred-sync');
+    if (!el) return;
+    const reviewed = predModel.modelReviewedAt
+      ? ' Reviewed model applied ' + new Date(predModel.modelReviewedAt).toLocaleString() +
+        (predModel.modelNote ? ' — ' + predModel.modelNote : '') + '.'
+      : '';
+    if (predModel.lastSyncAt) {
+      el.textContent = 'Review feed: ' + new Date(predModel.lastSyncAt).toLocaleTimeString() +
+        (predModel.modelReviewedAt ? ' ✓' : '');
+      el.className = 'pred-sync good';
+      el.title = 'Calls sync to the private feed that Claude Desktop reads for the daily review.' + reviewed;
+    } else {
+      el.textContent = 'Review feed: waiting';
+      el.className = 'pred-sync';
+      el.title = reviewed.trim() || 'Waiting for the first sync to the private review feed.';
+    }
+  }
+
+  function syncJournal(force, beacon) {
+    const now = Date.now();
+    if (!force && now - lastSyncAt < 60000) return;
+    if (syncInFlight) return;
+    lastSyncAt = now;
+    try {
+      const rows = (predModel.log || []).slice(0, 300).map(r => ({
+        t: r.t,
+        s: r.series,
+        start: r.start,
+        pUp: r.pUp,
+        vote: r.vote,
+        dir: r.dir,
+        hit: r.hit,
+        movePct: r.movePct,
+        paper: r.paper ? { pnl: r.paper.pnl } : null,
+        feats: r.feats || (r.imbalance != null ? { imb: r.imbalance, yesMom: 0, refMom: 0 } : null),
+      }));
+      const payload = {
+        clientId: predClientId,
+        series: currentSeries,
+        appVersion: MODEL_VERSION,
+        weights: modelWeights(currentSeries),
+        counts: predCounts(),
+        daily: predModel.daily || {},
+        log: rows,
+      };
+      const body = JSON.stringify(payload);
+      if (body.length > 200000) return;
+
+      if (beacon && navigator.sendBeacon) {
+        const blob = new Blob([body], { type: 'application/json' });
+        navigator.sendBeacon(SYNC_URL, blob);
+        predModel.lastSyncAt = now;
+        savePredModel();
+        return;
+      }
+
+      syncInFlight = true;
+      fetch(SYNC_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: true,
+      })
+        .then(r => {
+          if (!r.ok) return;
+          predModel.lastSyncAt = Date.now();
+          savePredModel();
+          renderSyncStatus();
+        })
+        .catch(() => {})
+        .finally(() => { syncInFlight = false; });
+    } catch (_) {
+      syncInFlight = false;
+    }
+  }
+
+  // Pull reviewed calibration (if Claude wrote any) and apply it once per version.
+  async function loadRemoteModel() {
+    if (Date.now() - lastRemoteModelAt < 30000) return;
+    lastRemoteModelAt = Date.now();
+    try {
+      const series = currentSeries;
+      const r = await fetch(`${REMOTE_MODEL_URL}?series=${encodeURIComponent(series)}`, {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      if (!r.ok) return;
+      const data = await r.json();
+      const m = data && data.model;
+      if (!m || !isFinite(Number(m.version))) return;
+      predModel.modelApplied = predModel.modelApplied || {};
+      if (Number(predModel.modelApplied[series] || 0) >= Number(m.version)) return;
+
+      const cur = modelWeights(series);
+      const pick = (v, fallback, lo, hi) => (isFinite(Number(v)) ? clampNum(Number(v), lo, hi) : fallback);
+      predModel.weights[series] = {
+        w0: pick(m.w0, cur.w0, -1.8, 1.8),
+        w1: pick(m.w1, cur.w1, -3.5, 3.5),
+        w2: pick(m.w2, cur.w2, -2.5, 2.5),
+        w3: pick(m.w3, cur.w3, -2.5, 2.5),
+        n: cur.n,
+      };
+      predModel.modelApplied[series] = Number(m.version);
+      predModel.modelReviewedAt = m.updatedAt || new Date(Number(m.version)).toISOString();
+      predModel.modelNote = m.note || '';
+      savePredModel();
+      renderPredStats();
+      renderSyncStatus();
+      // Adopt the reviewed calibration immediately instead of easing into it.
+      predUp = null;
+      renderPrediction(orderbook);
+    } catch (_) {}
+  }
+
+  // ========== Chart history persistence ==========
+  function loadAllHist() {
+    try { return JSON.parse(localStorage.getItem(HIST_KEY) || '{}') || {}; }
+    catch (_) { return {}; }
+  }
+
+  function restoreHist() {
+    const h = loadAllHist()[currentSeries];
+    if (!h) return;
+    const cutoff = Math.floor(Date.now() / 1000) - 12 * 3600;
+    const keep = a => (Array.isArray(a) ? a : []).filter(p => p && isFinite(p.time) && p.time >= cutoff);
+    yesPrices = keep(h.yesPrices);
+    noPrices = keep(h.noPrices);
+    binancePrices = keep(h.binancePrices);
+    yesCandles = keep(h.candles);
+  }
+
+  function saveHist(force) {
+    const now = Date.now();
+    if (!force && now - histSaveAt < 3000) return;
+    histSaveAt = now;
+    try {
+      const all = loadAllHist();
+      const cutoff = Math.floor(now / 1000) - 12 * 3600;
+      const trim = (a, cap) => (a || []).filter(p => p && p.time >= cutoff).slice(-cap);
+      all[currentSeries] = {
+        ticker: currentTicker,
+        yesPrices: trim(yesPrices, MAX_POINTS),
+        noPrices: trim(noPrices, MAX_POINTS),
+        binancePrices: trim(binancePrices, MAX_POINTS),
+        candles: trim(yesCandles, CANDLE_MAX),
+        savedAt: now,
+      };
+      // Keep at most the three supported series.
+      const keys = Object.keys(all);
+      if (keys.length > 3) {
+        keys.sort((a, b) => (all[a].savedAt || 0) - (all[b].savedAt || 0));
+        for (const k of keys.slice(0, keys.length - 3)) delete all[k];
+      }
+      localStorage.setItem(HIST_KEY, JSON.stringify(all));
+    } catch (_) {}
+  }
+
+  function clampNum(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  // Per-series online logistic ensemble. Three normalised signals share one
+  // intercept and one weight each:
+  //   imb    = top-5 order-book bid/ask imbalance (order flow)
+  //   yesMom = YES% change over the last ~60s (contract momentum)
+  //   refMom = reference-price return over the last ~60s (spot momentum)
+  // Weights start at the old single-signal values, so nothing changes until the
+  // new features earn their keep through online training.
+  function modelWeights(series) {
+    const w = predModel.weights && predModel.weights[series];
+    if (w && isFinite(w.w0) && isFinite(w.w1)) {
+      return {
+        w0: Number(w.w0),
+        w1: Number(w.w1),
+        w2: isFinite(w.w2) ? Number(w.w2) : 0,
+        w3: isFinite(w.w3) ? Number(w.w3) : 0,
+        n: Number(w.n) || 0,
+      };
+    }
+    // Migrate the old single-number bias into the ensemble's intercept.
+    const legacy = Number(predModel.bias && predModel.bias[series]);
+    return {
+      w0: isFinite(legacy) ? clampNum(legacy, -1.2, 1.2) : 0,
+      w1: 1.8,
+      w2: 0,
+      w3: 0,
+      n: 0,
+    };
+  }
+
+  // Value of a stored {time, value} series at (or just before) N seconds ago.
+  function valueAt(arr, secondsAgo) {
+    if (!arr || !arr.length) return null;
+    const target = Math.floor(Date.now() / 1000) - secondsAgo;
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (arr[i].time <= target) return arr[i].value;
+    }
+    return arr[0].value;
+  }
+
+  function buildFeatures(imbalance) {
+    const yesNow = orderbook ? orderbook.yesPct() : null;
+    const yes60 = valueAt(yesPrices, 60);
+    const refNow = binancePrice;
+    const ref60 = valueAt(binancePrices, 60);
+    return {
+      imb: clampNum(imbalance || 0, -1, 1),
+      // 10 YES points over a minute saturates the feature.
+      yesMom: (yesNow != null && yes60 != null) ? clampNum((yesNow - yes60) / 10, -1, 1) : 0,
+      // 5 bps over a minute saturates the feature.
+      refMom: (refNow != null && ref60 != null && ref60 > 0)
+        ? clampNum(((refNow - ref60) / ref60) / 0.0005, -1, 1)
+        : 0,
+    };
+  }
+
+  function featureVec(feats) {
+    if (typeof feats === 'number') return [clampNum(feats, -1, 1), 0, 0];
+    const f = feats || {};
+    return [
+      clampNum(f.imb || 0, -1, 1),
+      clampNum(f.yesMom || 0, -1, 1),
+      clampNum(f.refMom || 0, -1, 1),
+    ];
+  }
+
+  function modelProb(series, feats) {
+    const w = modelWeights(series);
+    const [x1, x2, x3] = featureVec(feats);
+    const z = w.w0 + w.w1 * x1 + w.w2 * x2 + w.w3 * x3;
+    return 1 / (1 + Math.exp(-z));
+  }
+
+  // Online logistic update. Wrong calls take a much bigger step than right ones,
+  // so the model is retrained mainly by its mistakes (all three signal weights).
+  function trainWeights(series, feats, y, wrong) {
+    const w = modelWeights(series);
+    const [x1, x2, x3] = featureVec(feats);
+    const p = 1 / (1 + Math.exp(-(w.w0 + w.w1 * x1 + w.w2 * x2 + w.w3 * x3)));
+    const lr = wrong ? 0.22 : 0.05;
+    const err = y - p;
+    w.w0 = clampNum(w.w0 + lr * err, -1.8, 1.8);
+    w.w1 = clampNum(w.w1 + lr * err * x1, -3.5, 3.5);
+    w.w2 = clampNum(w.w2 + lr * err * x2, -2.5, 2.5);
+    w.w3 = clampNum(w.w3 + lr * err * x3, -2.5, 2.5);
+    w.n += 1;
+    if (!predModel.weights) predModel.weights = {};
+    predModel.weights[series] = {
+      w0: +w.w0.toFixed(4),
+      w1: +w.w1.toFixed(4),
+      w2: +w.w2.toFixed(4),
+      w3: +w.w3.toFixed(4),
+      n: w.n,
+    };
+    predModel.bias[series] = +clampNum(w.w0, -1.2, 1.2).toFixed(4);
+  }
+
+  function confidenceBucket(pct) {
+    if (pct <= 60) return '56-60';
+    if (pct <= 70) return '61-70';
+    if (pct <= 80) return '71-80';
+    return '81-100';
+  }
+
+  // Compact all-time daily roll-up so the daily review can cover more than the
+  // last few hundred rows that fit in the visible log.
+  function trackDaily(series, pct, hit, paper, dayOverride) {
+    const day = dayOverride || new Date().toISOString().slice(0, 10);
+    const daily = predModel.daily || (predModel.daily = {});
+    const b = daily[day] || (daily[day] = { n: 0, hits: 0, miss: 0, paper: 0, buckets: {}, series: {} });
+    b.n += 1;
+    if (hit) b.hits += 1; else b.miss += 1;
+    if (paper && isFinite(paper.pnl)) b.paper = +(b.paper + paper.pnl).toFixed(2);
+    const bk = confidenceBucket(pct);
+    const bucket = b.buckets[bk] || (b.buckets[bk] = { n: 0, hits: 0, miss: 0 });
+    bucket.n += 1;
+    if (hit) bucket.hits += 1; else bucket.miss += 1;
+    const sr = b.series[series] || (b.series[series] = { n: 0, hits: 0, miss: 0 });
+    sr.n += 1;
+    if (hit) sr.hits += 1; else sr.miss += 1;
+    const days = Object.keys(daily).sort();
+    while (days.length > 14) delete daily[days.shift()];
+  }
+
+  // Seed the daily roll-up from calls that were logged before it existed.
+  function backfillDaily() {
+    if (predModel.dailyBackfilled) return;
+    predModel.daily = predModel.daily || {};
+    const already = new Set(Object.keys(predModel.daily));
+    // Group by UTC day first, so a day is either skipped whole (already tracked)
+    // or replayed whole. Replaying one row and skipping its siblings used to
+    // under-count the day.
+    const byDay = {};
+    for (const r of (predModel.log || [])) {
+      if (r.hit !== true && r.hit !== false) continue;
+      if (!isFinite(r.t)) continue;
+      const day = new Date(r.t).toISOString().slice(0, 10);
+      if (already.has(day)) continue;
+      (byDay[day] = byDay[day] || []).push(r);
+    }
+    const days = Object.keys(byDay).sort(); // oldest first, so the 14-day trim keeps the newest
+    for (const day of days) {
+      for (const r of byDay[day]) {
+        const pct = isFinite(Number(r.start)) ? Number(r.start) : 50;
+        trackDaily(r.series || currentSeries, pct, r.hit, r.paper || null, day);
+      }
+    }
+    predModel.dailyBackfilled = true;
+    savePredModel();
+  }
+
+  function recordOutcome(series, snap, hit, movePct, manual) {
+    const pUp = snap.pUp;
+    const vote = pUp >= 0.5;              // boolean vote: true = spike, false = drop
+    const dir = vote ? 'spike' : 'drop';
+    const pct = Math.round((vote ? pUp : 1 - pUp) * 100);
+    const entryYesPct = snap.yesPct != null
+      ? snap.yesPct
+      : (orderbook ? orderbook.yesPct() : null);
+
+    // Simulated $1 "fake vote": buy the side the prediction voted for and settle
+    // it at 100 (win) or 0 (loss). This is paper only — no real order is sent.
+    let paper = null;
+    if (hit != null && entryYesPct != null) {
+      const px = vote ? entryYesPct : 100 - entryYesPct;
+      if (px > 0 && px < 100) {
+        const contracts = 100 / px;
+        paper = {
+          side: vote ? 'yes' : 'no',
+          entry: +px.toFixed(1),
+          pnl: +(hit ? contracts - 1 : -1).toFixed(2),
+        };
+      }
+    }
+
+    predModel.log.unshift({
+      t: Date.now(),
+      series,
+      start: pct,          // starting vote scored when the call was made
+      pUp: +pUp.toFixed(4),
+      vote,                // boolean: true = spike, false = drop
+      dir,
+      hit,
+      correct: hit,        // explicit boolean result (null until scored)
+      imbalance: snap.imbalance != null ? +Number(snap.imbalance).toFixed(4) : null,
+      feats: snap.feats || (snap.imbalance != null ? { imb: snap.imbalance, yesMom: 0, refMom: 0 } : null),
+      entryYesPct: entryYesPct != null ? +entryYesPct.toFixed(1) : null,
+      paper,
+      movePct: movePct == null ? null : +movePct.toFixed(4),
+      manual: !!manual,
+    });
+    predModel.log = predModel.log.slice(0, PRED_LOG_MAX);
+    if (hit != null) trackDaily(series, pct, hit, paper);
+    if (hit === false) lastMissUntil = Date.now() + 5000;
+  }
+
+  // Score snapshots that are 30s old and retrain the bias toward the truth.
+  function scorePredictions() {
+    if (binancePrice == null) return;
+    const now = Date.now();
+    const due = predModel.pending.filter(s => now - s.t >= PRED_HORIZON_MS);
+    if (!due.length) return;
+    predModel.pending = predModel.pending.filter(s => now - s.t < PRED_HORIZON_MS);
+
+    for (const s of due) {
+      if (s.series !== currentSeries) continue;       // asset changed: drop old snapshots
+      if (Date.now() - s.t > PRED_HORIZON_MS * 3) continue; // tab was hidden too long
+      const move = (binancePrice - s.ref) / s.ref;
+      if (Math.abs(move) < PRED_MOVE_EPS) continue; // flat: not a scorable call
+      const up = move > 0;
+      const predUpDir = s.pUp >= 0.5;
+      const hit = up === predUpDir;
+      const y = up ? 1 : 0;
+      // Retrain the series model. Wrong calls move it hard; right calls barely.
+      trainWeights(s.series, s.feats || s.imbalance, y, hit === false);
+      recordOutcome(s.series, s, hit, move * 100, false);
+    }
+    savePredModel();
+    renderPredStats();
+    renderPredLog();
+    syncJournal();
+  }
+
+  // Manual correction: "that call was wrong" — stronger gradient step.
+  function logManualMiss() {
+    if (predUp == null) return;
+    const series = currentSeries;
+    const last = predModel.pending.pop(); // newest snapshot if available
+    const pUp = last ? last.pUp : predUp;
+    // The caller flagged this call as wrong, so the true direction is the
+    // opposite of the vote. Retrain the series model with a full-size step.
+    const truth = pUp >= 0.5 ? 0 : 1;
+    const feats = last && last.feats
+      ? last.feats
+      : { imb: last && last.imbalance != null ? last.imbalance : predImbalance, yesMom: 0, refMom: 0 };
+    trainWeights(series, feats, truth, true);
+
+    recordOutcome(series, {
+      pUp,
+      feats,
+      imbalance: feats.imb,
+      yesPct: last && last.yesPct != null ? last.yesPct : (orderbook ? orderbook.yesPct() : null),
+    }, false, null, true);
+    savePredModel();
+    renderPredStats();
+    renderPredLog();
+    syncJournal(true);
+    if (predStatsEl) {
+      predStatsEl.dataset.flash = '1';
+      setTimeout(() => { if (predStatsEl) delete predStatsEl.dataset.flash; }, 2500);
+    }
+  }
+
+  function predCounts() {
+    const scored = predModel.log.filter(r => r.correct != null || r.hit != null);
+    const hits = scored.filter(r => r.hit === true).length;
+    const miss = scored.filter(r => r.hit === false).length;
+    const rate = scored.length ? Math.round((hits / scored.length) * 100) : null;
+    let paper = 0;
+    let paperBets = 0;
+    for (const r of scored) {
+      if (r.paper && isFinite(r.paper.pnl)) { paper += r.paper.pnl; paperBets++; }
+    }
+    return { total: scored.length, hits, miss, rate, paper, paperBets };
+  }
+
+  function renderPredStats() {
+    if (!predStatsEl) return;
+    const c = predCounts();
+    if (!c.total) {
+      predStatsEl.textContent = 'Pred: —';
+      predStatsEl.className = 'win-pred-score';
+      return;
+    }
+    predStatsEl.textContent = `Pred: ${c.rate}% · ${c.hits}/${c.total}`;
+    predStatsEl.className = 'win-pred-score ' + (c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid');
+    const w = modelWeights(currentSeries);
+    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Per-series 3-signal model: order flow ${w.w1.toFixed(2)}, YES momentum ${w.w2.toFixed(2)}, spot momentum ${w.w3.toFixed(2)} (${w.n} online updates). Wrong calls retrain it harder; the nightly Claude review can also write weights back. Click ↺ wrong to force-correct one manually.`;
+  }
+
+  function renderPredSummary() {
+    if (!predSummaryEl) return;
+    const c = predCounts();
+    if (!c.total) {
+      predSummaryEl.innerHTML = '<span class="pred-chip">No scored calls yet</span>';
+      return;
+    }
+    const paperCls = c.paper > 0 ? 'good' : c.paper < 0 ? 'bad' : '';
+    const paperStr = c.paperBets
+      ? `${c.paper > 0 ? '+' : c.paper < 0 ? '−' : ''}$${Math.abs(c.paper).toFixed(2)}`
+      : '—';
+    predSummaryEl.innerHTML = `
+      <span class="pred-chip">${c.total} calls</span>
+      <span class="pred-chip good">✓ ${c.hits} correct</span>
+      <span class="pred-chip bad">✗ ${c.miss} wrong</span>
+      <span class="pred-chip ${c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid'}">${c.rate}% hit rate</span>
+      <span class="pred-chip ${paperCls}" title="Simulated $1 bet on every scored call, settled at 100 or 0. Paper only.">paper ${paperStr}</span>
+      <span class="pred-chip" title="One online ensemble per series, with three signals: order-book imbalance, YES% momentum and spot momentum.">3-signal model</span>
+    `;
+  }
+
+  function renderPredLog() {
+    if (!predLogEl) return;
+    renderPredSummary();
+    const rows = predModel.log.slice(0, 12);
+    if (!rows.length) {
+      predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>';
+      return;
+    }
+    predLogEl.innerHTML = rows.map(r => {
+      const time = new Date(r.t).toLocaleTimeString();
+      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong ↻' : '—';
+      const move = r.movePct != null
+        ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
+        : (r.manual ? 'manual' : '—');
+      const start = r.start != null ? r.start : r.pct;
+      const vote = typeof r.vote === 'boolean' ? r.vote : (r.dir ? r.dir === 'spike' : null);
+      const voteLabel = vote == null ? '—' : vote ? 'TRUE' : 'FALSE';
+      const voteCls = vote == null ? 'none' : vote ? 'true' : 'false';
+      const paper = r.paper && isFinite(r.paper.pnl)
+        ? `${r.paper.pnl > 0 ? '+' : r.paper.pnl < 0 ? '−' : ''}$${Math.abs(r.paper.pnl).toFixed(2)}`
+        : '—';
+      const paperCls = r.paper && r.paper.pnl > 0 ? 'good' : r.paper && r.paper.pnl < 0 ? 'bad' : '';
+      return `
+        <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}"${r.hit === false ? ' title="Wrong call — this retrained the series model"' : ''}>
+          <span class="pred-time">${time}</span>
+          <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir}</span>
+          <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
+          <span class="pred-move">${move}</span>
+          <span class="pred-paper ${paperCls}">${paper}</span>
+          <span class="pred-res">${result}</span>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Trading state
+  let liveTrading = false;
+
+  // ========== Chart setup ==========
+  function createChart() {
+    if (chart) chart.remove();
+
+    chart = LightweightCharts.createChart(chartContainer, {
+      layout: {
+        background: { type: 'solid', color: isDark ? '#0b0e11' : '#ffffff' },
+        textColor: isDark ? '#848e9c' : '#333333',
+      },
+      grid: {
+        vertLines: { color: isDark ? '#1e2329' : '#e0e3eb' },
+        horzLines: { color: isDark ? '#1e2329' : '#e0e3eb' },
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      rightPriceScale: {
+        borderColor: isDark ? '#1e2329' : '#e0e3eb',
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+      },
+      leftPriceScale: {
+        borderColor: isDark ? '#1e2329' : '#e0e3eb',
+        scaleMargins: { top: 0.15, bottom: 0.15 },
+        visible: true,
+      },
+      timeScale: {
+        borderColor: isDark ? '#1e2329' : '#e0e3eb',
+        timeVisible: true,
+        secondsVisible: false,
+      },
+      handleScroll: true,
+      handleScale: true,
+    });
+
+    // YES % line (right scale, 0-100)
+    yesLine = chart.addLineSeries({
+      color: '#00bfff',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'right',
+      visible: chartMode === 'line',
+    });
+
+    // NO % line (right scale, 0-100)
+    noLine = chart.addLineSeries({
+      color: '#f6465d',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'right',
+      visible: chartMode === 'line',
+    });
+
+    // YES % candlesticks (right scale, 0-100) — one bar per minute. Blue = up,
+    // red = down, matching the YES line palette.
+    candlesSeries = chart.addCandlestickSeries({
+      upColor: '#00bfff',
+      downColor: '#f6465d',
+      borderVisible: false,
+      wickUpColor: '#00bfff',
+      wickDownColor: '#f6465d',
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'right',
+      visible: chartMode === 'candles',
+    });
+    if (yesCandles.length) candlesSeries.setData(yesCandles);
+
+    // Reference price line (left scale, asset price)
+    binanceLine = chart.addLineSeries({
+      color: '#0ecb81',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'left',
+    });
+
+    // Kalshi settlement target (left scale, asset price) — dashed yellow
+    targetLine = chart.addLineSeries({
+      color: '#f0b90b',
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'left',
+      title: 'Target',
+    });
+
+    // Dip zone bands on YES% scale (right)
+    const dipBandTop = chart.addLineSeries({
+      color: 'rgba(246, 70, 93, 0.35)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      priceScaleId: 'right',
+    });
+    const dipBandBot = chart.addLineSeries({
+      color: 'rgba(246, 70, 93, 0.35)',
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      priceScaleId: 'right',
+    });
+
+    chart.__dipTop = dipBandTop;
+    chart.__dipBot = dipBandBot;
+
+    chart.priceScale('right').applyOptions({
+      scaleMargins: { top: 0.2, bottom: 0.2 },
+    });
+
+    const ro = new ResizeObserver(entries => {
+      if (entries.length === 0 || !entries[0].contentRect) return;
+      chart.applyOptions({ width: entries[0].contentRect.width, height: entries[0].contentRect.height });
+      renderPrediction(orderbook);
+      renderPairAlert(orderbook);
+    });
+    ro.observe(chartContainer);
+
+    chart.applyOptions({
+      width: chartContainer.clientWidth,
+      height: chartContainer.clientHeight,
+    });
+
+    // Prediction badge anchored to the reference-price line
+    if (!document.getElementById('pred-bulb')) {
+      const predBulb = document.createElement('div');
+      predBulb.id = 'pred-bulb';
+      predBulb.className = 'pred-bulb hidden';
+      chartContainer.appendChild(predBulb);
+    }
+
+    // In-chart YES/NO convergence / divergence alert
+    if (!document.getElementById('pair-alert')) {
+      const pair = document.createElement('div');
+      pair.id = 'pair-alert';
+      pair.className = 'pair-alert hidden';
+      chartContainer.appendChild(pair);
+    }
+  }
+
+  // Push all current series + window lines into the chart. Called after a theme
+  // rebuild, a mode toggle, or a history restore.
+  function applyWindowLines() {
+    if (!chart || !windowInfo) return;
+    const startSec = Math.floor(windowInfo.startMs / 1000);
+    const closeSec = Math.floor(windowInfo.closeMs / 1000);
+    if (chart.__dipTop) chart.__dipTop.setData([{ time: startSec, value: 30 }, { time: closeSec, value: 30 }]);
+    if (chart.__dipBot) chart.__dipBot.setData([{ time: startSec, value: 25 }, { time: closeSec, value: 25 }]);
+  }
+
+  function applySeriesData() {
+    if (!chart) return;
+    if (yesLine) yesLine.setData(yesPrices);
+    if (noLine) noLine.setData(noPrices);
+    if (binanceLine) binanceLine.setData(binancePrices);
+    if (targetLine) targetLine.setData(targetPrices);
+    if (candlesSeries) candlesSeries.setData(yesCandles);
+    applyWindowLines();
+  }
+
+  function updateModeButton() {
+    const btn = document.getElementById('mode-btn');
+    if (!btn) return;
+    btn.classList.toggle('active', chartMode === 'candles');
+    btn.textContent = chartMode === 'candles' ? 'Candles' : 'Line';
+    btn.title = chartMode === 'candles'
+      ? 'Candlestick chart (1m YES %). Click for line chart.'
+      : 'Line chart. Click for candlesticks.';
+  }
+
+  function setChartMode(mode) {
+    chartMode = mode === 'candles' ? 'candles' : 'line';
+    try { localStorage.setItem(MODE_KEY, chartMode); } catch (_) {}
+    if (yesLine) yesLine.applyOptions({ visible: chartMode === 'line' });
+    if (noLine) noLine.applyOptions({ visible: chartMode === 'line' });
+    if (candlesSeries) candlesSeries.applyOptions({ visible: chartMode === 'candles' });
+    updateModeButton();
+    applySeriesData();
+    renderPrediction(orderbook);
+    renderPairAlert(orderbook);
+  }
+
+  // ========== YES/NO pair alert (converge / diverge) ==========
+  // The two lines mirror around 50. A shrinking gap means the market is
+  // deciding toward a coin flip; a widening gap (one line 50% larger than the
+  // other = YES 60 / NO 40) means conviction is building.
+  function renderPairAlert(ob) {
+    let el = document.getElementById('pair-alert');
+    if (!el && chart) {
+      el = document.createElement('div');
+      el.id = 'pair-alert';
+      el.className = 'pair-alert hidden';
+      chartContainer.appendChild(el);
+    }
+    if (!el || !chart || !ob) return;
+
+    const yp = ob.yesPct();
+    const np = ob.noPct();
+    if (yp == null || np == null) {
+      el.classList.add('hidden');
+      if (pairGapEl) { pairGapEl.textContent = 'Gap: —'; pairGapEl.className = 'win-gap'; }
+      return;
+    }
+
+    const hi = Math.max(yp, np);
+    const lo = Math.min(yp, np);
+    const gap = hi - lo;
+    const ratio = lo > 0 ? hi / lo : Infinity;
+
+    // Thresholds with hysteresis: collide at 46/54 (gap 8), split at 60/40 (1.5x)
+    if (gap <= 8) pairState = 'collide';
+    else if (pairState === 'collide' && gap < 12) pairState = 'collide';
+    else if (ratio >= 1.5) pairState = 'split';
+    else if (pairState === 'split' && ratio > 1.42) pairState = 'split';
+    else if (ratio >= 1.3) pairState = 'watch';
+    else pairState = 'none';
+
+    if (pairGapEl) {
+      pairGapEl.textContent = `Gap: ${gap.toFixed(1)} pts · ${isFinite(ratio) ? ratio.toFixed(2) : '∞'}×`;
+      pairGapEl.className = 'win-gap ' + (pairState === 'collide' ? 'near' : pairState === 'split' ? 'wide' : '');
+      pairGapEl.title = 'YES/NO distance. "Near cross" = gap ≤ 8 pts; "wide" = one side is ≥ 1.5× the other (60/40).';
+    }
+
+    if (pairState === 'none') { el.classList.add('hidden'); return; }
+
+    el.textContent = pairState === 'collide'
+      ? `⚡ ${Math.round(hi)}/${Math.round(lo)} · near cross`
+      : `${pairState === 'split' ? '↔' : '→'} ${Math.round(hi)}/${Math.round(lo)} · ${ratio.toFixed(2)}×`;
+    el.className = 'pair-alert ' + pairState;
+
+    const ly = yesLine.priceToCoordinate(yp);
+    const ny = noLine.priceToCoordinate(np);
+    if (ly == null || ny == null) { el.classList.add('hidden'); return; }
+
+    const last = yesPrices[yesPrices.length - 1];
+    let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
+    if (x == null) x = chartContainer.clientWidth - 80;
+    x = Math.max(90, Math.min(chartContainer.clientWidth - 4, x - 8));
+
+    el.style.left = Math.round(x) + 'px';
+    el.style.top = Math.round((ly + ny) / 2) + 'px';
+    el.classList.remove('hidden');
+  }
+
+  // ========== Order-book prediction (spike / drop odds) ==========
+  // Heuristic read of order flow: YES bids = buying pressure, NO bids are the
+  // liquidity available to buy YES (i.e. YES asks) = selling pressure. The
+  // top-5 imbalance maps to a 5-95% directional probability.
+  function renderPrediction(ob) {
+    const el = document.getElementById('pred-bulb');
+    if (!el || !chart || !ob || binancePrice == null) return;
+
+    const bidVol = (ob.yesBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
+    const askVol = (ob.noBids || []).slice(0, 5).reduce((a, l) => a + (l.size || 0), 0);
+    const total = bidVol + askVol;
+    // Only predict on a two-sided book; one-sided books produce fake 95% reads
+    if (ob.yesPct() == null || !(bidVol > 0) || !(askVol > 0)) { el.classList.add('hidden'); return; }
+
+    const imbalance = (bidVol - askVol) / total;
+    predImbalance = imbalance;
+    const features = buildFeatures(imbalance);
+    const raw = modelProb(currentSeries, features);
+    predUp = predUp == null ? raw : predUp + 0.3 * (raw - predUp);
+
+    // Keep the previous direction until the smoothed odds clearly flip
+    if (predSide === 0) predSide = predUp >= 0.5 ? 1 : -1;
+    else if (predSide > 0 && predUp < 0.47) predSide = -1;
+    else if (predSide < 0 && predUp > 0.53) predSide = 1;
+
+    const up = predSide > 0;
+    const pct = Math.round((up ? predUp : 1 - predUp) * 100);
+
+    // Ignore weak reads: 55% and below are not actionable and are not logged.
+    if (pct <= PRED_MIN_PCT) {
+      predConfident = false;
+      el.classList.add('hidden');
+      return;
+    }
+    predConfident = true;
+
+    el.textContent = `${pct}% ${up ? 'spike' : 'drop'}`;
+    el.className = 'pred-bulb ' + (up ? 'up' : 'down');
+
+    const yesPct = ob.yesPct();
+    if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
+    if (Date.now() < lastMissUntil) el.classList.add('miss');
+    el.title = `${pct}% ${up ? 'spike' : 'drop'} · top-5 flow ${Math.round(imbalance * 100)}% · YES 60s ${features.yesMom >= 0 ? '+' : ''}${features.yesMom.toFixed(2)} · spot 60s ${features.refMom >= 0 ? '+' : ''}${features.refMom.toFixed(2)}`;
+
+    const y = binanceLine.priceToCoordinate(binancePrice);
+    if (y == null) { el.classList.add('hidden'); return; }
+
+    const last = binancePrices[binancePrices.length - 1];
+    let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
+    if (x == null) x = chartContainer.clientWidth - 80;
+    // Sit just left of the live tip so the % reads "in front of" the green line.
+    x = Math.max(70, Math.min(chartContainer.clientWidth - 4, x - 6));
+
+    el.style.left = Math.round(x) + 'px';
+    el.style.top = Math.round(y) + 'px';
+    el.classList.remove('hidden');
+  }
+
+  // Snapshot the current call every 5s (pending outcomes are scored later).
+  function predTick() {
+    if (!windowInfo || binancePrice == null || predUp == null) return;
+    const now = Date.now();
+    const last = predModel.pending[predModel.pending.length - 1];
+    if (predConfident && (!last || now - last.t >= 5000)) {
+      predModel.pending.push({
+        t: now,
+        series: currentSeries,
+        pUp: predUp,
+        imbalance: predImbalance,
+        feats: buildFeatures(predImbalance),
+        ref: binancePrice,
+        yesPct: orderbook ? orderbook.yesPct() : null,
+      });
+      if (predModel.pending.length > 24) predModel.pending.shift();
+      savePredModel();
+    }
+    scorePredictions();
+  }
+
+  // ========== Reference price feeds (BRTI proxy) ==========
+  // Kalshi's 15m crypto markets settle on CF Benchmarks' Real Time Index
+  // (BRTI for BTC, ETHUSDRTI, SOLUSDRTI): the simple average of the 60
+  // one-second prints before the close. The licensed real-time index has no
+  // public feed, but it is built from a basket of major exchanges — so we
+  // average Coinbase + Kraken + Bitstamp and keep a rolling 60-second average
+  // that mirrors the settlement calculation.
+  const REF_FEEDS = {
+    'BTC-USD': { label: 'BTC', coinbase: 'BTC-USD', kraken: 'XBT/USD', bitstamp: 'btcusd' },
+    'ETH-USD': { label: 'ETH', coinbase: 'ETH-USD', kraken: 'ETH/USD', bitstamp: 'ethusd' },
+    'SOL-USD': { label: 'SOL', coinbase: 'SOL-USD', kraken: 'SOL/USD', bitstamp: 'solusd' },
+  };
+
+  let refSources = {};
+  let refSamples = [];
+  let refSockets = [];
+  let refGeneration = 0;
+  let lastRefRender = 0;
+
+  function closeRefFeeds() {
+    refGeneration++;
+    refSockets.forEach(ws => { try { ws.close(); } catch (_) {} });
+    refSockets = [];
+    refSources = {};
+    refSamples = [];
+  }
+
+  function refComposite() {
+    const now = Date.now();
+    const live = Object.values(refSources)
+      .filter(s => s && now - s.at < 90000)
+      .map(s => s.price);
+    if (!live.length) return null;
+    return live.reduce((a, b) => a + b, 0) / live.length;
+  }
+
+  function refAverage60() {
+    const cutoff = Date.now() - 60000;
+    refSamples = refSamples.filter(s => s.at >= cutoff);
+    if (!refSamples.length) return null;
+    return refSamples.reduce((a, s) => a + s.price, 0) / refSamples.length;
+  }
+
+  function onRefPrice(source, price) {
+    if (!isFinite(price)) return;
+    refSources[source] = { price, at: Date.now() };
+
+    // Throttle UI updates; feeds can print dozens of trades per second
+    const nowMs = Date.now();
+    if (nowMs - lastRefRender < 250) return;
+    lastRefRender = nowMs;
+
+    const composite = refComposite();
+    if (composite == null) return;
+
+    binancePrice = composite;
+    binancePriceEl.textContent = composite.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+
+    refSamples.push({ at: nowMs, price: composite });
+
+    const nowSec = Math.floor(nowMs / 1000);
+    if (binancePrices.length && binancePrices[binancePrices.length - 1].time === nowSec) {
+      binancePrices[binancePrices.length - 1].value = composite;
+    } else {
+      binancePrices.push({ time: nowSec, value: composite });
+      if (binancePrices.length > MAX_POINTS) binancePrices.shift();
+    }
+    binanceLine.setData(binancePrices);
+
+    renderTargetLine();
+    renderPrediction(orderbook);
+  }
+
+  function openRefSocket(url, subscribe, pick, source) {
+    const gen = refGeneration;
+    let attempt = 0;
+
+    const connect = () => {
+      if (gen !== refGeneration) return;
+      let ws;
+      try { ws = new WebSocket(url); } catch (_) { return; }
+      refSockets.push(ws);
+
+      ws.onopen = () => {
+        attempt = 0;
+        try { ws.send(subscribe()); } catch (_) {}
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const p = pick(JSON.parse(event.data));
+          if (p != null) onRefPrice(source, parseFloat(p));
+        } catch (_) {}
+      };
+
+      ws.onerror = () => { try { ws.close(); } catch (_) {} };
+
+      ws.onclose = () => {
+        refSockets = refSockets.filter(x => x !== ws);
+        if (gen !== refGeneration) return;
+        attempt += 1;
+        setTimeout(connect, Math.min(15000, 1500 * attempt));
+      };
+    };
+
+    connect();
+  }
+
+  function startRefFeeds(productId) {
+    closeRefFeeds();
+    binancePrice = null;
+
+    const cfg = REF_FEEDS[productId];
+    binancePriceEl.textContent = (cfg ? cfg.label : 'REF') + ' —';
+    if (!cfg) return;
+
+    // Coinbase Exchange (public ticker)
+    openRefSocket(
+      'wss://ws-feed.exchange.coinbase.com',
+      () => JSON.stringify({ type: 'subscribe', product_ids: [cfg.coinbase], channels: ['ticker'] }),
+      (m) => (m.type === 'ticker' && m.product_id === cfg.coinbase ? m.price : null),
+      'coinbase'
+    );
+
+    // Bitstamp
+    const bsChannel = 'live_trades_' + cfg.bitstamp;
+    openRefSocket(
+      'wss://ws.bitstamp.net',
+      () => JSON.stringify({ event: 'bts:subscribe', data: { channel: bsChannel } }),
+      (m) => (m.event === 'trade' && m.channel === bsChannel && m.data ? m.data.price : null),
+      'bitstamp'
+    );
+
+    // Kraken
+    openRefSocket(
+      'wss://ws.kraken.com',
+      () => JSON.stringify({ event: 'subscribe', pair: [cfg.kraken], subscription: { name: 'ticker' } }),
+      (m) => (Array.isArray(m) && m[2] === 'ticker' && m[3] === cfg.kraken && m[1] ? m[1].c[0] : null),
+      'kraken'
+    );
+  }
+
+  function renderTargetLine() {
+    if (!windowInfo || windowInfo.target == null) {
+      windowTargetEl.textContent = 'Target: —';
+      windowTargetEl.className = 'win-target';
+      return;
+    }
+
+    let text = `Target: $${windowInfo.target.toLocaleString()}`;
+    const avg = refAverage60();
+    if (avg != null) {
+      const diff = avg - windowInfo.target;
+      const sign = diff >= 0 ? '+' : '−';
+      text += ` · 60s ${sign}$${Math.abs(diff).toFixed(2)}`;
+      windowTargetEl.className = 'win-target ' + (diff >= 0 ? 'up' : 'down');
+    } else {
+      windowTargetEl.className = 'win-target';
+    }
+    windowTargetEl.textContent = text;
+  }
+
+  // ========== Kalshi data ==========
+  // Pull the current window's 1-minute candles from Kalshi and merge them with
+  // what is already on the chart. This gives the graph its "past → now" even on
+  // a fresh refresh, and fills the candlestick series with real OHLC.
+  async function backfillHistory(w) {
+    if (!w || !w.ticker) return;
+    try {
+      const endMs = Date.now();
+      const startMs = w.startMs || (w.closeMs - 15 * 60 * 1000);
+      const candles = await fetchCandlesticks(currentSeries, w.ticker, startMs, endMs);
+      if (!candles.length) return;
+
+      const byTime = new Map(yesCandles.map(c => [c.time, c]));
+      for (const c of candles) byTime.set(c.time, c);
+      yesCandles = [...byTime.values()].sort((a, b) => a.time - b.time).slice(-CANDLE_MAX);
+
+      // Seed the line series from candle closes for any minute we don't have.
+      const haveMinute = new Set(yesPrices.map(p => Math.floor(p.time / 60)));
+      let added = 0;
+      for (const c of candles) {
+        if (haveMinute.has(Math.floor(c.time / 60))) continue;
+        yesPrices.push({ time: c.time, value: +c.close.toFixed(2) });
+        noPrices.push({ time: c.time, value: +(100 - c.close).toFixed(2) });
+        haveMinute.add(Math.floor(c.time / 60));
+        added++;
+      }
+      if (added) {
+        yesPrices.sort((a, b) => a.time - b.time);
+        noPrices.sort((a, b) => a.time - b.time);
+      }
+      applySeriesData();
+      saveHist(true);
+    } catch (e) {
+      console.error('backfill error', e);
+    }
+  }
+
+  async function loadMarketWindow() {
+    try {
+      const wins = await fetchOpenMarkets(currentSeries, 20);
+      if (wins.length === 0) {
+        // Kalshi briefly has no open market between windows; retry instead of stalling
+        setStatus(false, 'Waiting for market');
+        setTimeout(loadMarketWindow, 5000);
+        return;
+      }
+      const w = wins[0];
+      currentTicker = w.ticker;
+      windowInfo = w;
+      predUp = null;
+      predSide = 0;
+      currentSymbolEl.textContent = currentSeries.slice(2, 5) + ' 15m';
+      currentSymbolEl.title = w.ticker;
+
+      renderTargetLine();
+
+      // Dip bands + dashed yellow target line, then restore the window's history
+      // from Kalshi so a refresh does not start with an empty graph.
+      applyWindowLines();
+      if (windowInfo.target != null) {
+        const startSec = Math.floor(windowInfo.startMs / 1000);
+        const closeSec = Math.floor(windowInfo.closeMs / 1000);
+        targetPrices = [
+          { time: startSec, value: windowInfo.target },
+          { time: closeSec, value: windowInfo.target },
+        ];
+        if (targetLine) targetLine.setData(targetPrices);
+      } else {
+        targetPrices = [];
+        if (targetLine) targetLine.setData([]);
+      }
+
+      await backfillHistory(w);
+      await poll();
+      saveHist(true);
+    } catch (e) {
+      console.error('loadMarketWindow error', e);
+      setStatus(false, e.message || 'Market load failed');
+    }
+  }
+
+  async function poll() {
+    if (!currentTicker) return;
+
+    // Roll into the next 15m window once the current one closes
+    if (windowInfo && Date.now() > windowInfo.closeMs) {
+      const nowMs = Date.now();
+      if (nowMs - lastRolloverAt > 5000) {
+        lastRolloverAt = nowMs;
+        await loadMarketWindow();
+      }
+      return;
+    }
+
+    try {
+      const ob = await fetchOrderbook(currentTicker);
+      orderbook = ob;
+
+      const yesPct = ob.yesPct();
+      const noPct = ob.noPct();
+
+      yesPctEl.textContent = yesPct != null ? yesPct.toFixed(1) : '—';
+      noPctEl.textContent = noPct != null ? noPct.toFixed(1) : '—';
+      yesPctEl.className = 'kp yes' + (yesPct != null && yesPct < 35 ? ' alert' : '');
+      noPctEl.className = 'kp no' + (noPct != null && noPct < 35 ? ' alert' : '');
+
+      // Payout multiplier: a contract priced at p cents pays 100 -> 100/p.
+      yesMultEl.textContent = yesPct != null && yesPct > 0 ? '×' + (100 / yesPct).toFixed(2) : '—';
+      noMultEl.textContent = noPct != null && noPct > 0 ? '×' + (100 / noPct).toFixed(2) : '—';
+
+      // YES% / NO% chart points (right scale)
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (yesPct != null) {
+        if (yesPrices.length && yesPrices[yesPrices.length - 1].time === nowSec) {
+          yesPrices[yesPrices.length - 1].value = yesPct;
+        } else {
+          yesPrices.push({ time: nowSec, value: yesPct });
+          if (yesPrices.length > MAX_POINTS) yesPrices.shift();
+        }
+        if (yesLine) yesLine.setData(yesPrices);
+
+        // 1-minute candlestick bucket for the current bar
+        const bucket = Math.floor(nowSec / 60) * 60;
+        const lastC = yesCandles[yesCandles.length - 1];
+        if (lastC && lastC.time === bucket) {
+          lastC.high = Math.max(lastC.high, yesPct);
+          lastC.low = Math.min(lastC.low, yesPct);
+          lastC.close = yesPct;
+        } else {
+          yesCandles.push({ time: bucket, open: yesPct, high: yesPct, low: yesPct, close: yesPct });
+          if (yesCandles.length > CANDLE_MAX) yesCandles.shift();
+        }
+        if (candlesSeries) candlesSeries.setData(yesCandles);
+      }
+      if (noPct != null) {
+        if (noPrices.length && noPrices[noPrices.length - 1].time === nowSec) {
+          noPrices[noPrices.length - 1].value = noPct;
+        } else {
+          noPrices.push({ time: nowSec, value: noPct });
+          if (noPrices.length > MAX_POINTS) noPrices.shift();
+        }
+        if (noLine) noLine.setData(noPrices);
+      }
+
+      // Window timer
+      if (windowInfo) {
+        const remaining = Math.max(0, windowInfo.closeMs - Date.now());
+        const mins = Math.floor(remaining / 60000);
+        const secs = Math.floor((remaining % 60000) / 1000);
+        windowTimerEl.textContent = `Window: ${mins}m ${secs}s left`;
+
+        const inWindow = yesPrices.filter(p => p.time * 1000 >= windowInfo.startMs);
+        const lowNum = inWindow.length ? Math.min(...inWindow.map(p => p.value)) : null;
+        const low = lowNum != null ? lowNum.toFixed(1) : '-';
+        let peakAfter = '-';
+        if (lowNum != null) {
+          const dipIdx = inWindow.findIndex(p => p.value === lowNum);
+          const after = dipIdx >= 0 ? inWindow.slice(dipIdx + 1) : [];
+          if (after.length) peakAfter = Math.max(...after.map(p => p.value)).toFixed(1);
+        }
+        windowDipEl.textContent = `Dip: ${low}% · Peak after: ${peakAfter}%`;
+      }
+
+      renderOrderbook(ob);
+      renderWatch(ob);
+      renderPrediction(ob);
+      renderPairAlert(ob);
+      predTick();
+
+      if (windowInfo) {
+        const signal = scalpEngine.tick(ob, windowInfo);
+        if (signal) {
+          showScalpBanner(signal);
+          renderScalpList();
+        }
+      }
+
+      const changed = scalpEngine.updateSignals(yesPct);
+      if (changed.length) renderScalpList();
+
+      lastUpdateEl.textContent = new Date().toLocaleTimeString();
+      setStatus(true, 'Live');
+      saveHist();
+    } catch (e) {
+      console.error('poll error', e);
+      setStatus(false, 'Poll error');
+    }
+  }
+
+  function setStatus(online, label) {
+    connectionStatus.textContent = (online ? '● ' : '● ') + (label || (online ? 'Live' : 'Offline'));
+    connectionStatus.className = 'status ' + (online ? 'online' : 'offline');
+  }
+
+  // ========== Resting orders + distance to target ==========
+  function renderWatch(ob) {
+    const bids = (ob.yesBids || []).map(l => ({ price: l.price, size: l.size }));
+    const asks = (ob.noBids || []).map(l => ({ price: 100 - l.price, size: l.size }));
+    const top = (list) => list.slice(0, 5).reduce((sum, l) => sum + l.size, 0);
+    const wall = (list) => list.slice(0, 10).reduce((m, l) => (!m || l.size > m.size ? l : m), null);
+    const k = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(Math.round(n)));
+    const show = (id, text) => { document.getElementById(id).textContent = text; };
+    const b = top(bids), a = top(asks);
+    const share = b + a > 0 ? (b / (b + a)) * 100 : 50;
+    const bw = wall(bids), aw = wall(asks);
+    show('rest-bid', `YES bids ${k(b)}`);
+    show('rest-ask', `${k(a)} YES asks`);
+    document.getElementById('rest-fill').style.width = share + '%';
+    show('rest-walls', bw && aw
+      ? `Biggest: bid ${bw.price.toFixed(0)}¢ (${k(bw.size)}), ask ${aw.price.toFixed(0)}¢ (${k(aw.size)})`
+      : 'Biggest: —');
+
+    let gap = 'To target: —';
+    if (windowInfo && windowInfo.target != null && binancePrice != null) {
+      const diff = binancePrice - windowInfo.target;
+      const mins = Math.max(0, windowInfo.closeMs - Date.now()) / 60000;
+      const digits = currentSeries === 'KXSOL15M' ? 3 : 0;
+      gap = `Spot ${diff >= 0 ? '+' : '−'}$${Math.abs(diff).toFixed(digits)} vs target`;
+      if (mins >= 0.5) gap += `, $${(Math.abs(diff) / mins).toFixed(digits || 1)} per min left`;
+    }
+    show('rest-gap', gap);
+  }
+
+  // ========== Orderbook render ==========
+  function renderOrderbook(ob) {
+    obYesBids.innerHTML = '';
+    (ob.yesBids || []).slice(0, 8).forEach(l => {
+      obYesBids.insertAdjacentHTML('beforeend', `
+        <div class="ob-row bid">
+          <span class="price">${l.price.toFixed(1)}¢</span>
+          <span class="size">${l.size}</span>
+          <div class="ob-bar" style="width:${Math.min(100, (l.size / Math.max(1, ob.yesBids[0]?.size || 1)) * 100)}%"></div>
+        </div>
+      `);
+    });
+
+    obYesAsks.innerHTML = '';
+    (ob.noBids || []).slice(0, 8).forEach(l => {
+      const yesAsk = 100 - l.price;
+      obYesAsks.insertAdjacentHTML('beforeend', `
+        <div class="ob-row ask">
+          <span class="price">${yesAsk.toFixed(1)}¢</span>
+          <span class="size">${l.size}</span>
+          <div class="ob-bar ask" style="width:${Math.min(100, (l.size / Math.max(1, ob.noBids[0]?.size || 1)) * 100)}%"></div>
+        </div>
+      `);
+    });
+
+    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + '¢' : '—';
+    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + '¢' : '—';
+    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + '¢' : '—';
+    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + '¢' : '—';
+  }
+
+  // ========== Scalp signals ==========
+  function showScalpBanner(signal) {
+    scalpBanner.classList.remove('hidden');
+    scalpTitle.textContent = signal.type + ' Signal';
+    scalpDetail.textContent = `YES hit ${signal.entryPct}% at ${signal.minutesIntoWindow}min into window — double dip zone`;
+  }
+
+  scalpDismiss.addEventListener('click', () => {
+    scalpBanner.classList.add('hidden');
+  });
+
+  function renderScalpList() {
+    const sigs = scalpEngine.getSignals();
+    if (sigs.length === 0) {
+      scalpList.innerHTML = '<div class="scalp-empty">No scalp signals yet. Keep the chart tab open to collect them.</div>';
+      return;
+    }
+
+    scalpList.innerHTML = sigs.map(s => {
+      const cls = s.status === 'hit-target' ? 'hit' : s.status === 'stopped' ? 'stopped' : 'active';
+      const multNum = Number(s.multiplier);
+      const mult = s.multiplier != null && isFinite(multNum) ? '×' + multNum.toFixed(2) : '—';
+      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + '¢' : '—';
+      const time = new Date(s.entryTime).toLocaleTimeString();
+      return `
+        <div class="scalp-item ${cls}">
+          <div class="scalp-main">
+            <div class="scalp-type">${s.type}</div>
+            <div class="scalp-meta">${time} · ${s.ticker} · ${s.minutesIntoWindow}min in</div>
+          </div>
+          <div class="scalp-stats">
+            <div class="stat"><span>Entry</span><span class="val">${s.entryPct.toFixed(1)}%</span></div>
+            <div class="stat"><span>Mult</span><span class="val">${mult}</span></div>
+            <div class="stat"><span>P&L</span><span class="val ${s.pnlCents != null && s.pnlCents > 0 ? 'up' : ''}">${pnl}</span></div>
+            <div class="stat pill ${cls}">${s.status}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  scalpEnabledInput.addEventListener('change', (e) => {
+    scalpEngine.setEnabled(e.target.checked);
+  });
+
+  if (predWrongBtn) predWrongBtn.addEventListener('click', logManualMiss);
+
+  // ========== Trading panel ==========
+  function renderKeyStatus(msg, cls) {
+    if (!keyStatusEl) return;
+    const info = getTradingKeyInfo();
+    if (msg != null) {
+      keyStatusEl.textContent = msg;
+      keyStatusEl.className = 'key-status ' + (cls || '');
+      return;
+    }
+    if (info.hasKey && info.id) {
+      keyStatusEl.textContent = `Key loaded ✓ · ${info.id.slice(0, 8)}… — orders are signed in this browser.`;
+      keyStatusEl.className = 'key-status ok';
+    } else if (info.hasKey) {
+      keyStatusEl.textContent = 'Key file loaded — enter the API Key ID to enable live trading.';
+      keyStatusEl.className = 'key-status warn';
+    } else {
+      keyStatusEl.textContent = 'No key loaded — live trading off.';
+      keyStatusEl.className = 'key-status';
+    }
+    if (keyIdInput && info.id && !keyIdInput.value) keyIdInput.value = info.id;
+  }
+
+  async function handleKeyFile(file) {
+    if (!file) return;
+    try {
+      renderKeyStatus('Reading key…', 'warn');
+      const pem = await file.text();
+      const fromName = keyIdFromFilename(file.name);
+      if (fromName && keyIdInput && !keyIdInput.value.trim()) keyIdInput.value = fromName;
+      const id = (keyIdInput ? keyIdInput.value.trim() : '') || fromName;
+      await setTradingKey(id, pem);
+      renderKeyStatus();
+      updateTradeStatus();
+      if (!id) {
+        renderKeyStatus('Key file loaded — enter the API Key ID (e.g. e5ef2326-…) to enable live trading.', 'warn');
+      }
+    } catch (e) {
+      console.error('Key load failed', e);
+      renderKeyStatus('Key load failed: ' + e.message, 'bad');
+    }
+  }
+
+  if (keyFileInput) {
+    keyFileInput.addEventListener('change', (e) => handleKeyFile(e.target.files && e.target.files[0]));
+  }
+
+  if (keyIdInput) {
+    keyIdInput.addEventListener('change', async (e) => {
+      const id = e.target.value.trim();
+      const info = getTradingKeyInfo();
+      if (!info.hasKey) { renderKeyStatus(); return; }
+      try {
+        await setTradingKey(id, localStorageKeyPemFallback());
+        renderKeyStatus();
+        updateTradeStatus();
+      } catch (err) {
+        renderKeyStatus('Key error: ' + err.message, 'bad');
+      }
+    });
+  }
+
+  // Re-import helper: pull the stored PEM so changing the ID keeps the key.
+  function localStorageKeyPemFallback() {
+    try {
+      const raw = localStorage.getItem('kalshi_trade_key_v1');
+      return raw ? (JSON.parse(raw).pem || '') : '';
+    } catch (_) { return ''; }
+  }
+
+  if (keyVerifyBtn) {
+    keyVerifyBtn.addEventListener('click', async () => {
+      keyVerifyBtn.disabled = true;
+      const prev = keyVerifyBtn.textContent;
+      keyVerifyBtn.textContent = 'Checking…';
+      try {
+        const bal = await verifyTradingKey();
+        const cents = bal && bal.balance != null ? bal.balance : (bal && bal.portfolio_value != null ? bal.portfolio_value : null);
+        const money = cents != null ? `$${(Number(cents) / 100).toFixed(2)}` : 'ok';
+        renderKeyStatus(`Key verified ✓ — balance ${money}`, 'ok');
+      } catch (e) {
+        const hint = e.status === 401 ? ' — wrong Key ID or key file' : '';
+        renderKeyStatus(`Key check failed${hint}: ${e.message}`, 'bad');
+      } finally {
+        keyVerifyBtn.disabled = false;
+        keyVerifyBtn.textContent = prev;
+      }
+    });
+  }
+
+  if (keyForgetBtn) {
+    keyForgetBtn.addEventListener('click', () => {
+      clearTradingKey();
+      if (keyIdInput) keyIdInput.value = '';
+      if (keyFileInput) keyFileInput.value = '';
+      liveTrading = false;
+      if (liveModeInput) liveModeInput.checked = false;
+      if (paperModeInput) paperModeInput.checked = true;
+      renderKeyStatus();
+      updateTradeStatus();
+    });
+  }
+
+  liveModeInput.addEventListener('change', (e) => {
+    liveTrading = e.target.checked;
+    if (liveTrading && !getTradingKeyInfo().hasKey) {
+      liveTrading = false;
+      e.target.checked = false;
+      renderKeyStatus('Upload your Kalshi private key before enabling live trading.', 'bad');
+      alert('Upload your Kalshi API key file (and enter the Key ID) before enabling live trading.');
+    }
+    if (liveTrading) paperModeInput.checked = false;
+    updateTradeStatus();
+  });
+
+  paperModeInput.addEventListener('change', (e) => {
+    if (e.target.checked) liveTrading = false;
+    liveModeInput.checked = false;
+    updateTradeStatus();
+  });
+
+  function updateTradeStatus() {
+    const info = getTradingKeyInfo();
+    const keyStr = info.hasKey ? (info.id ? `Key ✓ ${info.id.slice(0, 8)}…` : 'Key ✓ (no ID)') : 'No key';
+    const mode = liveTrading ? 'LIVE' : 'PAPER';
+    tradeStatus.textContent = `${mode} | ${keyStr}`;
+    tradeStatus.className = liveTrading ? 'trade-live' : 'trade-paper';
+  }
+
+  async function placeOrder() {
+    if (!currentTicker || !orderbook) {
+      alert('No market loaded yet.');
+      return;
+    }
+
+    const amount = parseFloat(tradeAmountInput.value);
+    if (!isFinite(amount) || amount <= 0) {
+      alert('Enter a valid trade amount.');
+      return;
+    }
+
+    const yesPct = orderbook.yesPct();
+    if (yesPct == null) {
+      alert('No Kalshi price available.');
+      return;
+    }
+
+    // Determine side: buy YES if undervalued, buy NO if overvalued
+    const side = yesPct < 50 ? 'yes' : 'no';
+    const maxPriceCents = side === 'yes' ? Math.round(yesPct) : Math.round(100 - yesPct);
+
+    // Estimate contracts: amount dollars / price cents
+    const pricePerContract = side === 'yes' ? yesPct : (100 - yesPct);
+    const count = Math.floor(amount * 100 / pricePerContract);
+    if (count <= 0) {
+      alert('Amount too small for 1 contract at this price.');
+      return;
+    }
+
+    const confirmMsg = liveTrading
+      ? `PLACE LIVE ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`
+      : `PAPER ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}`;
+
+    if (liveTrading) {
+      const resp = prompt(confirmMsg);
+      if (resp !== 'CONFIRM') {
+        tradeStatus.textContent = 'Live order cancelled.';
+        return;
+      }
+    } else {
+      alert(confirmMsg);
+    }
+
+    if (liveTrading) {
+      if (!getTradingKeyInfo().hasKey) {
+        alert('No Kalshi key loaded. Upload your private key file first.');
+        return;
+      }
+      try {
+        placeOrderBtn.disabled = true;
+        placeOrderBtn.textContent = 'Placing…';
+        const result = await placeOrderLive({
+          ticker: currentTicker,
+          side,
+          count,
+          maxPriceCents,
+        });
+        const order = result && (result.order || result);
+        const oid = order && order.order_id ? ` ${order.order_id}` : '';
+        tradeStatus.textContent = `LIVE ORDER PLACED${oid}`;
+        placeOrderBtn.textContent = 'Place Live Order';
+        placeOrderBtn.disabled = false;
+      } catch (e) {
+        console.error('Order error', e);
+        tradeStatus.textContent = 'ORDER FAILED: ' + e.message;
+        placeOrderBtn.textContent = 'Place Live Order';
+        placeOrderBtn.disabled = false;
+      }
+    } else {
+      tradeStatus.textContent = `Paper order logged: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}¢`;
+    }
+  }
+
+  placeOrderBtn.addEventListener('click', placeOrder);
+
+  // ========== Tabs ==========
+  tabBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      tabBtns.forEach(b => b.classList.toggle('active', b === btn));
+      tabPanels.forEach(p => p.classList.toggle('active', p.id === `tab-${btn.dataset.tab}`));
+      if (chart) {
+        chart.applyOptions({ width: chartContainer.clientWidth, height: chartContainer.clientHeight });
+      }
+    });
+  });
+
+  // ========== Theme ==========
+  const themeBtn = document.getElementById('theme-btn');
+  themeBtn.addEventListener('click', () => {
+    isDark = !isDark;
+    document.documentElement.style.setProperty('--bg', isDark ? '#0b0e11' : '#ffffff');
+    document.documentElement.style.setProperty('--bg-secondary', isDark ? '#12161c' : '#f5f5f5');
+    document.documentElement.style.setProperty('--border', isDark ? '#1e2329' : '#e0e3eb');
+    document.documentElement.style.setProperty('--text', isDark ? '#eaecef' : '#1e2329');
+    document.documentElement.style.setProperty('--text-secondary', isDark ? '#848e9c' : '#707a8a');
+    document.documentElement.style.setProperty('--hover', isDark ? '#1e2329' : '#eaecef');
+    createChart();
+    applySeriesData();
+    applyZoom(currentZoom);
+    renderOrderbook(orderbook);
+  });
+
+  // ========== Orderbook refresh buttons ==========
+  document.getElementById('ob-refresh').addEventListener('click', poll);
+  const obAutoBtn = document.getElementById('ob-auto');
+  obAutoBtn.addEventListener('click', (e) => {
+    const btn = e.target;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+      btn.classList.remove('active');
+      btn.textContent = 'Auto 5s';
+    } else {
+      btn.classList.add('active');
+      btn.textContent = 'Auto On';
+      startPolling();
+    }
+  });
+
+  function startPolling() {
+    if (pollTimer) clearTimeout(pollTimer);
+    const loop = async () => {
+      // Don't spend requests or function invocations on a hidden tab
+      if (document.visibilityState === 'visible') await poll();
+      pollTimer = setTimeout(loop, POLL_MS);
+    };
+    loop();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      poll();
+      loadRemoteModel();
+    } else {
+      saveHist(true);
+      syncJournal(true, true);
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    saveHist(true);
+    syncJournal(true, true);
+  });
+
+  // ========== Chart zoom (single button + dropdown) ==========
+  const zoomBtn = document.getElementById('zoom-btn');
+  const zoomDropdown = document.getElementById('zoom-dropdown');
+  let currentZoom = 'fit';
+
+  zoomBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    zoomDropdown.classList.toggle('hidden');
+  });
+
+  zoomDropdown.addEventListener('click', (e) => {
+    const item = e.target.closest('.dropdown-item');
+    if (!item) return;
+    e.stopPropagation();
+    applyZoom(item.dataset.zoom);
+    zoomDropdown.classList.add('hidden');
+  });
+
+  // ========== Chart mode (line / candlesticks) ==========
+  const modeBtn = document.getElementById('mode-btn');
+  if (modeBtn) {
+    modeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setChartMode(chartMode === 'candles' ? 'line' : 'candles');
+    });
+  }
+
+  function applyZoom(range) {
+    if (!chart) return;
+    currentZoom = range;
+    const ts = chart.timeScale();
+    if (range === 'fit') {
+      ts.fitContent();
+      renderPrediction(orderbook);
+      renderPairAlert(orderbook);
+      return;
+    }
+    const seconds = parseInt(range, 10);
+    if (!isFinite(seconds)) { ts.fitContent(); renderPrediction(orderbook); renderPairAlert(orderbook); return; }
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      ts.setVisibleRange({ from: now - seconds, to: now + 5 });
+    } catch (_) {
+      ts.fitContent();
+    }
+    renderPrediction(orderbook);
+    renderPairAlert(orderbook);
+  }
+
+  // ========== Symbol switch ==========
+  symbolDropdown.addEventListener('click', (e) => {
+    const item = e.target.closest('.dropdown-item');
+    if (!item) return;
+    saveHist(true);
+    currentSeries = item.dataset.series;
+    currentSymbolEl.textContent = currentSeries.slice(2, 5) + ' 15m';
+    yesPrices = [];
+    noPrices = [];
+    binancePrices = [];
+    yesCandles = [];
+    targetPrices = [];
+    predModel.pending = [];
+    pairState = 'none';
+    restoreHist();
+    const cfg = SERIES_MAP[currentSeries];
+    if (cfg) startRefFeeds(cfg.product);
+    if (chart) applySeriesData();
+    symbolDropdown.classList.add('hidden');
+    loadMarketWindow();
+    loadRemoteModel();
+  });
+
+  document.addEventListener('click', () => {
+    symbolDropdown.classList.add('hidden');
+    zoomDropdown.classList.add('hidden');
+  });
+
+  // ========== Init ==========
+  replayHistory();
+  backfillDaily();
+  restoreHist();
+  createChart();
+  updateModeButton();
+  applySeriesData();
+  const cfg = SERIES_MAP[currentSeries];
+  if (cfg) startRefFeeds(cfg.product);
+  loadMarketWindow();
+  startPolling();
+  renderScalpList();
+  renderPredStats();
+  renderPredLog();
+  renderSyncStatus();
+  loadRemoteModel();
+  setTimeout(() => syncJournal(true), 5000);
+  updateTradeStatus();
+  initAuth().catch((e) => console.error('Auth init failed', e));
+  loadTradingKey()
+    .then(() => { renderKeyStatus(); updateTradeStatus(); })
+    .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored — upload it again.', 'bad'); });
+
+})();

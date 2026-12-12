@@ -12,7 +12,17 @@
   <title>Kalshi Scalp Overlay</title>
   <link rel="stylesheet" href="css/styles.css?v=18" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=29"></script>
+  <script type="module" src="js/app.js?v=30"></script>
+  <style>
+    .rest { padding: 6px 12px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; border-top: 1px solid var(--border); }
+    .rest-row { display: flex; justify-content: space-between; gap: 8px; }
+    .rest-bar { height: 4px; margin: 3px 0; border-radius: 2px; background: #f6465d; overflow: hidden; }
+    .rest-bar div { height: 100%; width: 50%; background: #0ecb81; }
+    @media (max-width: 480px) {
+      .symbol-btn { font-size: 12px; padding: 3px 7px; gap: 3px; white-space: nowrap; }
+      .chevron { font-size: 10px; }
+    }
+  </style>
 </head>
 <body>
   <div id="app">
@@ -77,6 +87,13 @@
       </div>
 
       <div id="chart-container"></div>
+
+      <div class="rest" aria-label="Resting orders, top 5 price levels">
+        <div class="rest-row"><span id="rest-bid">YES bids —</span><span>Resting orders</span><span id="rest-ask">— YES asks</span></div>
+        <div class="rest-bar"><div id="rest-fill"></div></div>
+        <div id="rest-walls">Biggest: —</div>
+        <div id="rest-gap">To target: —</div>
+      </div>
 
       <!-- Window info below chart -->
       <div class="window-info">
@@ -153,7 +170,7 @@
             <h2>Scalp Signals</h2>
             <button class="mini-btn account-btn" id="account-btn-scalp" type="button">Account</button>
           </div>
-          <p class="scalp-note">Dip watch when YES% drops to 25–30% in the first 3 minutes of a 15m window. New rules: watch 5–2% high-risk dips for steady resistance; no new bids in the last 4 minutes.</p>
+          <p class="scalp-note">Dip watch when YES% drops to 25–30% in the first 3 minutes of a 15m window; alert after it holds within 2¢ for 30s. New rules: watch 5–2% high-risk dips for steady resistance; no new bids in the last 4 minutes.</p>
         </div>
 
         <div class="scalp-controls">
