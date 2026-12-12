@@ -157,7 +157,10 @@ export async function onRequest(context) {
       const series = SERIES.has(body.series) ? body.series : null;
       if (!series) return json({ error: 'invalid series' }, 400);
 
-      const key = `${JOURNAL_PREFIX}${clientId}:${series}`;
+      // One snapshot per browser, not per series: each dashboard snapshot carries
+      // every series' rows and daily roll-up, so keying by series would duplicate
+      // the same calls across keys and inflate the review totals.
+      const key = `${JOURNAL_PREFIX}${clientId}`;
       const existing = await env.VAULT.get(key, { type: 'json' });
       const now = Date.now();
       if (existing && existing.updatedAt && now - existing.updatedAt < MIN_WRITE_GAP_MS) {
