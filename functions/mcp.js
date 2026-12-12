@@ -152,6 +152,14 @@ function num(v) {
   return isFinite(n) ? n : null;
 }
 
+// Kalshi's newer payloads use dollar strings (0.46) and *_fp float strings.
+// Older payloads used integer cents. Normalize everything to cents.
+function centsFromDollars(v) {
+  const n = num(v);
+  if (n == null) return null;
+  return n <= 1 ? +(n * 100).toFixed(2) : +n.toFixed(2);
+}
+
 async function kalshiGet(path) {
   const errors = [];
   for (const base of KALSHI_BASES) {
@@ -186,11 +194,12 @@ function normalizeMarkets(data, now) {
         openMs: isFinite(Date.parse(m.open_time)) ? Date.parse(m.open_time) : closeMs - 15 * 60 * 1000,
         closeMs,
         target: parseTarget(m),
-        yesBid: num(m.yes_bid),
-        yesAsk: num(m.yes_ask),
-        lastPrice: num(m.last_price),
-        volume: num(m.volume),
-        openInterest: num(m.open_interest),
+        subtitle: m.yes_sub_title || m.no_sub_title || '',
+        yesBid: centsFromDollars(m.yes_bid_dollars) ?? num(m.yes_bid),
+        yesAsk: centsFromDollars(m.yes_ask_dollars) ?? num(m.yes_ask),
+        lastPrice: centsFromDollars(m.last_price_dollars) ?? num(m.last_price),
+        volume: num(m.volume_fp) ?? num(m.volume),
+        openInterest: num(m.open_interest_fp) ?? num(m.open_interest),
       };
     })
     .filter(m => m && m.closeMs > now)
