@@ -937,10 +937,22 @@ import { initAuth } from './auth.js?v=5';
   // width, and get clamped to the pane so the "%" marker stays inside the graph
   // instead of covering the price axis or spilling outside the chart.
   function plotMetrics() {
-    const ts = chart.timeScale();
-    const leftW = chart.priceScale('left').width();
-    const paneW = ts.width();
-    const paneH = Math.max(40, chartContainer.clientHeight - ts.height());
+    let leftW = 0, paneW = 0, paneH = 40;
+    try {
+      const ps = chart.priceScale('left');
+      const w = ps && ps.width();
+      if (Number.isFinite(w)) leftW = w;
+    } catch (_) { leftW = 0; }
+    try {
+      const ts = chart.timeScale();
+      const w = ts.width();
+      const h = ts.height();
+      paneW = Number.isFinite(w) ? w : Math.max(0, chartContainer.clientWidth - leftW);
+      paneH = Math.max(40, chartContainer.clientHeight - (Number.isFinite(h) ? h : 0));
+    } catch (_) {
+      paneW = Math.max(0, chartContainer.clientWidth - leftW);
+      paneH = Math.max(40, chartContainer.clientHeight);
+    }
     return { leftW, paneW, paneH };
   }
 
