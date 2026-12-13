@@ -12,7 +12,7 @@
   <title>Kalshi Scalp Overlay</title>
   <link rel="stylesheet" href="css/styles.css?v=18" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=31"></script>
+  <script type="module" src="js/app.js?v=34"></script>
   <style>
     .rest { padding: 6px 12px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; border-top: 1px solid var(--border); }
     .rest-row { display: flex; justify-content: space-between; gap: 8px; }
@@ -101,6 +101,8 @@
         <div id="window-target" class="win-target">Target: —</div>
         <div id="window-dip" class="win-dip">Dip: —</div>
         <div id="pair-gap" class="win-gap">Gap: —</div>
+        <div id="watch15" class="win-gap">Next 15s: waiting</div>
+        <div id="hold15" class="win-gap">Hold: waiting</div>
         <div class="win-pred">
           <span id="pred-stats" class="win-pred-score">Pred: —</span>
           <button id="pred-wrong" class="pred-wrong" title="Prediction wrong? Log a correction and retrain the odds" aria-label="Mark the last prediction wrong">↺</button>
@@ -260,7 +262,7 @@
           <div class="pred-head">
             <h3>Prediction Log</h3>
             <span id="pred-sync" class="pred-sync">Review feed: waiting</span>
-            <span class="pred-note">Each call is checked 30s later. TRUE = predicted spike, FALSE = predicted drop. Misses retrain the odds; the $ figure is a simulated $1 paper vote.</span>
+            <span class="pred-note">Each call is checked 30s later. TRUE = predicted spike, FALSE = predicted drop. Misses retrain the odds.</span>
           </div>
           <p class="pred-review-note">Right and wrong calls are synced to a private review feed. Claude Desktop pulls a daily digest, analyses what worked, and can write reviewed calibration back to the 3-signal model.</p>
           <div id="pred-summary" class="pred-summary"></div>
@@ -333,7 +335,7 @@
             <div class="pay-price">$20 <span>/ 12 months · one payment</span></div>
             <ul class="pay-list">
               <li>Live scalp signals, orderbook and trade panel</li>
-              <li>Prediction journal with $1 paper votes</li>
+              <li>Prediction journal with hit/miss tracking</li>
               <li>Cancel-free: access simply runs out</li>
             </ul>
             <a class="pay-btn"
