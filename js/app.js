@@ -9,8 +9,8 @@ import {
   getTradingKeyInfo,
   keyIdFromFilename,
   verifyTradingKey,
-} from './kalshi.js?v=7';
-import { scalpEngine } from './scalper.js?v=5';
+} from './kalshi.js?v=8';
+import { scalpEngine } from './scalper.js?v=6';
 import { initAuth } from './auth.js?v=5';
 
 /**
@@ -816,7 +816,12 @@ import { initAuth } from './auth.js?v=5';
       borderVisible: false,
       wickUpColor: '#00bfff',
       wickDownColor: '#f6465d',
-      priceLineVisible: false,
+      // Red dashed last-price line + % label live inside the plot pane, so the
+      // current candle level is readable without hovering over the bars.
+      priceLineVisible: true,
+      priceLineColor: '#f6465d',
+      priceLineWidth: 1,
+      priceLineStyle: LightweightCharts.LineStyle.Dashed,
       lastValueVisible: true,
       priceScaleId: 'right',
       visible: chartMode === 'candles',
@@ -896,6 +901,31 @@ import { initAuth } from './auth.js?v=5';
     }
   }
 
+  // Lightweight Charts reports time/price coordinates relative to the plot
+  // pane, not the container. Overlay badges therefore add the left price-scale
+  // width, and get clamped to the pane so the "%" marker stays inside the graph
+  // instead of covering the price axis or spilling outside the chart.
+  function plotMetrics() {
+    const ts = chart.timeScale();
+    const leftW = chart.priceScale('left').width();
+    const paneW = ts.width();
+    const paneH = Math.max(40, chartContainer.clientHeight - ts.height());
+    return { leftW, paneW, paneH };
+  }
+
+  function placeOverlay(el, xPane, yPane) {
+    if (!chart || !el) return;
+    const { leftW, paneW, paneH } = plotMetrics();
+    const w = el.offsetWidth || 60;
+    const h = el.offsetHeight || 20;
+    let left = leftW + (xPane == null ? paneW - 8 : xPane);
+    // transform is translate(-100%, -50%): keep the whole badge inside the pane.
+    left = Math.max(leftW + w + 3, Math.min(leftW + paneW - 3, left));
+    const top = Math.max(h / 2 + 2, Math.min(paneH - h / 2 - 2, yPane == null ? paneH / 2 : yPane));
+    el.style.left = Math.round(left) + 'px';
+    el.style.top = Math.round(top) + 'px';
+  }
+
   // Push all current series + window lines into the chart. Called after a theme
   // rebuild, a mode toggle, or a history restore.
   function applyWindowLines() {
@@ -916,6 +946,30 @@ import { initAuth } from './auth.js?v=5';
     applyWindowLines();
   }
 
+  // Candles are a session view: keep only the current 15m window so the
+  // candlestick chart opens on the live session instead of hours of old bars.
+  // Line mode keeps the full 12h history in yesPrices/noPrices.
+  function pruneCandles() {
+    if (!windowInfo || !isFinite(windowInfo.startMs)) return;
+    const from = Math.floor(windowInfo.startMs / 1000);
+    const kept = yesCandles.filter(c => c.time >= from);
+    if (kept.length !== yesCandles.length) yesCandles = kept;
+  }
+
+  function applySessionRange() {
+    if (!chart || !windowInfo) return;
+    const ts = chart.timeScale();
+    const from = Math.floor(windowInfo.startMs / 1000);
+    const to = Math.floor(windowInfo.closeMs / 1000);
+    try {
+      ts.setVisibleRange({ from, to });
+    } catch (_) {
+      ts.fitContent();
+    }
+    renderPrediction(orderbook);
+    renderPairAlert(orderbook);
+  }
+
   function updateModeButton() {
     const btn = document.getElementById('mode-btn');
     if (!btn) return;
@@ -934,8 +988,11 @@ import { initAuth } from './auth.js?v=5';
     if (candlesSeries) candlesSeries.applyOptions({ visible: chartMode === 'candles' });
     updateModeButton();
     applySeriesData();
-    renderPrediction(orderbook);
-    renderPairAlert(orderbook);
+    if (chartMode === 'candles') {
+      applySessionRange();
+    } else {
+      applyZoom(currentZoom);
+    }
   }
 
   // ========== YES/NO pair alert (converge / diverge) ==========
@@ -993,11 +1050,9 @@ import { initAuth } from './auth.js?v=5';
     const last = yesPrices[yesPrices.length - 1];
     let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
     if (x == null) x = chartContainer.clientWidth - 80;
-    x = Math.max(90, Math.min(chartContainer.clientWidth - 4, x - 8));
 
-    el.style.left = Math.round(x) + 'px';
-    el.style.top = Math.round((ly + ny) / 2) + 'px';
     el.classList.remove('hidden');
+    placeOverlay(el, x - 8, (ly + ny) / 2);
   }
 
   // ========== Order-book prediction (spike / drop odds) ==========
@@ -1050,12 +1105,10 @@ import { initAuth } from './auth.js?v=5';
     const last = binancePrices[binancePrices.length - 1];
     let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
     if (x == null) x = chartContainer.clientWidth - 80;
-    // Sit just left of the live tip so the % reads "in front of" the green line.
-    x = Math.max(70, Math.min(chartContainer.clientWidth - 4, x - 6));
 
-    el.style.left = Math.round(x) + 'px';
-    el.style.top = Math.round(y) + 'px';
     el.classList.remove('hidden');
+    // Sit just left of the live tip, fully inside the plot pane.
+    placeOverlay(el, x - 6, y);
   }
 
   // Snapshot the current call every 5s (pending outcomes are scored later).
@@ -1295,7 +1348,8 @@ import { initAuth } from './auth.js?v=5';
       windowInfo = w;
       predUp = null;
       predSide = 0;
-      currentSymbolEl.textContent = w.ticker;
+      currentSymbolEl.textContent = currentSeries.slice(2, 5) + ' 15m';
+      currentSymbolEl.title = w.ticker;
 
       renderTargetLine();
 
@@ -1316,6 +1370,9 @@ import { initAuth } from './auth.js?v=5';
       }
 
       await backfillHistory(w);
+      pruneCandles();
+      if (chartMode === 'candles') applySessionRange();
+      else applyZoom(currentZoom);
       await poll();
       saveHist(true);
     } catch (e) {
@@ -1375,6 +1432,8 @@ import { initAuth } from './auth.js?v=5';
           yesCandles.push({ time: bucket, open: yesPct, high: yesPct, low: yesPct, close: yesPct });
           if (yesCandles.length > CANDLE_MAX) yesCandles.shift();
         }
+        // Session view: drop candles that belong to earlier windows.
+        pruneCandles();
         if (candlesSeries) candlesSeries.setData(yesCandles);
       }
       if (noPct != null) {
@@ -1407,6 +1466,7 @@ import { initAuth } from './auth.js?v=5';
       }
 
       renderOrderbook(ob);
+      renderWatch(ob);
       renderPrediction(ob);
       renderPairAlert(ob);
       predTick();
@@ -1434,6 +1494,35 @@ import { initAuth } from './auth.js?v=5';
   function setStatus(online, label) {
     connectionStatus.textContent = (online ? '● ' : '● ') + (label || (online ? 'Live' : 'Offline'));
     connectionStatus.className = 'status ' + (online ? 'online' : 'offline');
+  }
+
+  // ========== Resting orders + distance to target ==========
+  function renderWatch(ob) {
+    const bids = (ob.yesBids || []).map(l => ({ price: l.price, size: l.size }));
+    const asks = (ob.noBids || []).map(l => ({ price: 100 - l.price, size: l.size }));
+    const top = (list) => list.slice(0, 5).reduce((sum, l) => sum + l.size, 0);
+    const wall = (list) => list.slice(0, 10).reduce((m, l) => (!m || l.size > m.size ? l : m), null);
+    const k = (n) => (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(Math.round(n)));
+    const show = (id, text) => { document.getElementById(id).textContent = text; };
+    const b = top(bids), a = top(asks);
+    const share = b + a > 0 ? (b / (b + a)) * 100 : 50;
+    const bw = wall(bids), aw = wall(asks);
+    show('rest-bid', `YES bids ${k(b)}`);
+    show('rest-ask', `${k(a)} YES asks`);
+    document.getElementById('rest-fill').style.width = share + '%';
+    show('rest-walls', bw && aw
+      ? `Biggest: bid ${bw.price.toFixed(0)}¢ (${k(bw.size)}), ask ${aw.price.toFixed(0)}¢ (${k(aw.size)})`
+      : 'Biggest: —');
+
+    let gap = 'To target: —';
+    if (windowInfo && windowInfo.target != null && binancePrice != null) {
+      const diff = binancePrice - windowInfo.target;
+      const mins = Math.max(0, windowInfo.closeMs - Date.now()) / 60000;
+      const digits = currentSeries === 'KXSOL15M' ? 3 : 0;
+      gap = `Spot ${diff >= 0 ? '+' : '−'}$${Math.abs(diff).toFixed(digits)} vs target`;
+      if (mins >= 0.5) gap += `, $${(Math.abs(diff) / mins).toFixed(digits || 1)} per min left`;
+    }
+    show('rest-gap', gap);
   }
 
   // ========== Orderbook render ==========
@@ -1524,7 +1613,8 @@ import { initAuth } from './auth.js?v=5';
       return;
     }
     if (info.hasKey && info.id) {
-      keyStatusEl.textContent = `Key loaded ✓ · ${info.id.slice(0, 8)}… — orders are signed in this browser.`;
+      const kind = info.type === 'ed25519' ? 'Ed25519' : info.type === 'rsa' ? 'RSA' : 'key';
+      keyStatusEl.textContent = `Key loaded ✓ · ${info.id.slice(0, 8)}… (${kind}) — orders are signed in this browser.`;
       keyStatusEl.className = 'key-status ok';
     } else if (info.hasKey) {
       keyStatusEl.textContent = 'Key file loaded — enter the API Key ID to enable live trading.';
@@ -1594,8 +1684,9 @@ import { initAuth } from './auth.js?v=5';
         const money = cents != null ? `$${(Number(cents) / 100).toFixed(2)}` : 'ok';
         renderKeyStatus(`Key verified ✓ — balance ${money}`, 'ok');
       } catch (e) {
-        const hint = e.status === 401 ? ' — wrong Key ID or key file' : '';
-        renderKeyStatus(`Key check failed${hint}: ${e.message}`, 'bad');
+        // Prefer the actionable hint (deleted key, ID/file mismatch, missing scope)
+        // over the raw Kalshi code. Fall back to the raw message for network errors.
+        renderKeyStatus(`Key check failed: ${e.hint || e.message}`, 'bad');
       } finally {
         keyVerifyBtn.disabled = false;
         keyVerifyBtn.textContent = prev;
@@ -1818,6 +1909,7 @@ import { initAuth } from './auth.js?v=5';
     currentZoom = range;
     const ts = chart.timeScale();
     if (range === 'fit') {
+      if (chartMode === 'candles') { applySessionRange(); return; }
       ts.fitContent();
       renderPrediction(orderbook);
       renderPairAlert(orderbook);
@@ -1841,7 +1933,7 @@ import { initAuth } from './auth.js?v=5';
     if (!item) return;
     saveHist(true);
     currentSeries = item.dataset.series;
-    currentSymbolEl.textContent = item.dataset.label || currentSeries;
+    currentSymbolEl.textContent = currentSeries.slice(2, 5) + ' 15m';
     yesPrices = [];
     noPrices = [];
     binancePrices = [];

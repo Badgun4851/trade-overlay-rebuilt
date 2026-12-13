@@ -23,8 +23,9 @@ const KEY_STORE = 'kalshi_trade_key_v1';
 let goodBase = KALSHI_BASES[0];
 
 // ========== Trading key (uploaded .txt / .pem) ==========
-// { id, pem, cryptoKey } — cryptoKey is a non-extractable CryptoKey.
-let tradeKey = { id: '', pem: '', cryptoKey: null };
+// { id, pem, cryptoKey, type } — cryptoKey is a non-extractable CryptoKey.
+// type is 'rsa' (RSA-PSS) or 'ed25519' (Kalshi's current default key type).
+let tradeKey = { id: '', pem: '', cryptoKey: null, type: '' };
 
 function b64ToBytes(b64) {
   const clean = String(b64).replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
@@ -63,15 +64,41 @@ function pemToPkcs8(pem) {
   return b64ToBytes(body);
 }
 
+// Kalshi now creates Ed25519 keys by default; older files are RSA-PSS.
+// The PEM header is not a reliable type check (RSA can also be PKCS#8 with the
+// generic "BEGIN PRIVATE KEY" line), so try RSA first and fall back to Ed25519.
 async function importTradeKey(pem) {
   const pkcs8 = pemToPkcs8(pem);
-  return crypto.subtle.importKey(
-    'pkcs8',
-    pkcs8.buffer,
-    { name: 'RSA-PSS', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
+  try {
+    const key = await crypto.subtle.importKey(
+      'pkcs8',
+      pkcs8.buffer,
+      { name: 'RSA-PSS', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    return { key, type: 'rsa' };
+  } catch (_) {
+    try {
+      const key = await crypto.subtle.importKey(
+        'pkcs8',
+        pkcs8.buffer,
+        { name: 'Ed25519' },
+        false,
+        ['sign'],
+      );
+      return { key, type: 'ed25519' };
+    } catch (_) {
+      throw new Error('Unsupported Kalshi key. Create an RSA or Ed25519 key, and use a browser with Ed25519 support (Chrome / Edge 113+).');
+    }
+  }
+}
+
+async function signRequest(msg) {
+  if (tradeKey.type === 'ed25519') {
+    return crypto.subtle.sign({ name: 'Ed25519' }, tradeKey.cryptoKey, msg);
+  }
+  return crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, tradeKey.cryptoKey, msg);
 }
 
 /** Restore a previously saved key (called once on startup). */
@@ -81,9 +108,9 @@ export async function loadTradingKey() {
     if (!raw) return null;
     const saved = JSON.parse(raw);
     if (!saved || !saved.pem) return null;
-    const cryptoKey = await importTradeKey(saved.pem);
-    tradeKey = { id: saved.id || '', pem: saved.pem, cryptoKey };
-    return { id: tradeKey.id };
+    const imported = await importTradeKey(saved.pem);
+    tradeKey = { id: saved.id || '', pem: saved.pem, cryptoKey: imported.key, type: imported.type };
+    return { id: tradeKey.id, type: tradeKey.type };
   } catch (_) {
     return null;
   }
@@ -99,19 +126,19 @@ export async function setTradingKey(id, pem) {
   if (!/BEGIN [A-Z ]*PRIVATE KEY/.test(text)) {
     throw new Error('That file does not look like a PEM private key.');
   }
-  const cryptoKey = await importTradeKey(text);
-  tradeKey = { id: cleanId, pem: text, cryptoKey };
+  const imported = await importTradeKey(text);
+  tradeKey = { id: cleanId, pem: text, cryptoKey: imported.key, type: imported.type };
   localStorage.setItem(KEY_STORE, JSON.stringify({ id: cleanId, pem: text }));
-  return { id: cleanId };
+  return { id: cleanId, type: imported.type };
 }
 
 export function clearTradingKey() {
-  tradeKey = { id: '', pem: '', cryptoKey: null };
+  tradeKey = { id: '', pem: '', cryptoKey: null, type: '' };
   try { localStorage.removeItem(KEY_STORE); } catch (_) {}
 }
 
 export function getTradingKeyInfo() {
-  return { id: tradeKey.id, hasKey: !!tradeKey.cryptoKey };
+  return { id: tradeKey.id, hasKey: !!tradeKey.cryptoKey, type: tradeKey.type };
 }
 
 /** Derive the API Key ID from something like `e5ef2326-...-....txt`. */
@@ -127,7 +154,7 @@ async function signedFetch(method, path, body) {
   // Kalshi expects the timestamp in milliseconds.
   const ts = String(Date.now());
   const msg = new TextEncoder().encode(ts + method.toUpperCase() + KALSHI_SIGN_PREFIX + path);
-  const sig = await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, tradeKey.cryptoKey, msg);
+  const sig = await signRequest(msg);
 
   const headers = {
     Accept: 'application/json',
@@ -153,8 +180,25 @@ async function signedFetch(method, path, body) {
       ? [e.code, e.message, e.details].filter(Boolean)
           .map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' — ') || JSON.stringify(e)
       : String(e || text || res.status);
+    const code = e && typeof e === 'object' ? String(e.code || '') : '';
+    const reason = e && typeof e === 'object' ? String(e.details || '') : '';
+    let hint = '';
+    if (res.status === 401) {
+      if (/NOT_FOUND/i.test(reason)) {
+        hint = 'Kalshi does not recognize this Key ID. It was deleted, or it belongs to a different Kalshi account (or to the demo environment). Create a fresh key at kalshi.com → Account & security → API keys, then load the new file and its Key ID here.';
+      } else if (/SIGNATURE|KEY/i.test(reason)) {
+        hint = 'The private key file does not match this Key ID. Use the private key and Key ID from the same Create key step.';
+      } else {
+        hint = 'Kalshi rejected the credentials (401). Check the Key ID and make sure the key was not deleted.';
+      }
+    } else if (res.status === 403) {
+      hint = 'The key is valid but is missing a permission this action needs. Re-create it with Read + Trade access.';
+    }
     const err = new Error(`Kalshi HTTP ${res.status}: ${detail}`);
     err.status = res.status;
+    err.code = code;
+    err.reason = reason;
+    err.hint = hint;
     throw err;
   }
   return data;
