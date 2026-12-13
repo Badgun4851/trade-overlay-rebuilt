@@ -123,6 +123,25 @@ function cleanDaily(d) {
   return out;
 }
 
+function cleanHolds(h) {
+  const src = h && typeof h === 'object' ? h : {};
+  const rows = (Array.isArray(src.rows) ? src.rows : []).slice(0, 100).map(r => {
+    const t = numOrNull(r && r.t);
+    if (t == null || t < 1600000000000) return null;
+    return {
+      t,
+      ticker: String(r.ticker || '').slice(0, 40),
+      side: r.side === 'NO' ? 'NO' : 'YES',
+      kind: r.kind === 'target' ? 'target' : 'wait',
+      gap: numOrNull(r.gap),
+      yes: numOrNull(r.yes),
+      secsLeft: numOrNull(r.secsLeft),
+      flipped: r.flipped === true,
+    };
+  }).filter(Boolean);
+  return { rows, checks: numOrNull(src.checks) || 0, crossed: numOrNull(src.crossed) || 0 };
+}
+
 function seriesFrom(url) {
   const s = (url.searchParams.get('series') || 'KXBTC15M').trim();
   return SERIES.has(s) ? s : null;
@@ -187,6 +206,7 @@ export async function onRequest(context) {
         } : null,
         daily: cleanDaily(body.daily),
         log,
+        holds: cleanHolds(body.holds),
         updatedAt: now,
       };
 
