@@ -10,7 +10,8 @@ import {
   keyIdFromFilename,
   verifyTradingKey,
 } from './kalshi.js?v=8';
-import { scalpEngine } from './scalper.js?v=6';
+import { scalpEngine } from './scalper.js?v=7';
+import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
 import { initAuth } from './auth.js?v=5';
 
 /**
@@ -290,7 +291,7 @@ import { initAuth } from './auth.js?v=5';
         dir: r.dir,
         hit: r.hit,
         movePct: r.movePct,
-        paper: r.paper ? { pnl: r.paper.pnl } : null,
+        paper: null,
         feats: r.feats || (r.imbalance != null ? { imb: r.imbalance, yesMom: 0, refMom: 0 } : null),
       }));
       const payload = {
@@ -299,8 +300,9 @@ import { initAuth } from './auth.js?v=5';
         appVersion: MODEL_VERSION,
         weights: modelWeights(currentSeries),
         counts: predCounts(),
-        daily: predModel.daily || {},
+        daily: Object.fromEntries(Object.entries(predModel.daily || {}).map(([d, v]) => [d, { ...v, paper: 0 }])),
         log: rows,
+        holds: getHolds(),
       };
       const body = JSON.stringify(payload);
       if (body.length > 200000) return;
@@ -561,7 +563,7 @@ import { initAuth } from './auth.js?v=5';
     for (const day of days) {
       for (const r of byDay[day]) {
         const pct = isFinite(Number(r.start)) ? Number(r.start) : 50;
-        trackDaily(r.series || currentSeries, pct, r.hit, r.paper || null, day);
+        trackDaily(r.series || currentSeries, pct, r.hit, null, day);
       }
     }
     predModel.dailyBackfilled = true;
@@ -577,20 +579,9 @@ import { initAuth } from './auth.js?v=5';
       ? snap.yesPct
       : (orderbook ? orderbook.yesPct() : null);
 
-    // Simulated $1 "fake vote": buy the side the prediction voted for and settle
-    // it at 100 (win) or 0 (loss). This is paper only — no real order is sent.
-    let paper = null;
-    if (hit != null && entryYesPct != null) {
-      const px = vote ? entryYesPct : 100 - entryYesPct;
-      if (px > 0 && px < 100) {
-        const contracts = 100 / px;
-        paper = {
-          side: vote ? 'yes' : 'no',
-          entry: +px.toFixed(1),
-          pnl: +(hit ? contracts - 1 : -1).toFixed(2),
-        };
-      }
-    }
+    // No dollar P&L here: this call is scored on a 30s price move, so it cannot be
+    // paid out like a settled contract. Paper P&L lives in the Scalp signal log.
+    const paper = null;
 
     predModel.log.unshift({
       t: Date.now(),
@@ -678,7 +669,7 @@ import { initAuth } from './auth.js?v=5';
     let paper = 0;
     let paperBets = 0;
     for (const r of scored) {
-      if (r.paper && isFinite(r.paper.pnl)) { paper += r.paper.pnl; paperBets++; }
+      // stored r.paper values were inflated; ignore them
     }
     return { total: scored.length, hits, miss, rate, paper, paperBets };
   }
@@ -704,16 +695,11 @@ import { initAuth } from './auth.js?v=5';
       predSummaryEl.innerHTML = '<span class="pred-chip">No scored calls yet</span>';
       return;
     }
-    const paperCls = c.paper > 0 ? 'good' : c.paper < 0 ? 'bad' : '';
-    const paperStr = c.paperBets
-      ? `${c.paper > 0 ? '+' : c.paper < 0 ? '−' : ''}$${Math.abs(c.paper).toFixed(2)}`
-      : '—';
     predSummaryEl.innerHTML = `
       <span class="pred-chip">${c.total} calls</span>
       <span class="pred-chip good">✓ ${c.hits} correct</span>
       <span class="pred-chip bad">✗ ${c.miss} wrong</span>
       <span class="pred-chip ${c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid'}">${c.rate}% hit rate</span>
-      <span class="pred-chip ${paperCls}" title="Simulated $1 bet on every scored call, settled at 100 or 0. Paper only.">paper ${paperStr}</span>
       <span class="pred-chip" title="One online ensemble per series, with three signals: order-book imbalance, YES% momentum and spot momentum.">3-signal model</span>
     `;
   }
@@ -736,17 +722,12 @@ import { initAuth } from './auth.js?v=5';
       const vote = typeof r.vote === 'boolean' ? r.vote : (r.dir ? r.dir === 'spike' : null);
       const voteLabel = vote == null ? '—' : vote ? 'TRUE' : 'FALSE';
       const voteCls = vote == null ? 'none' : vote ? 'true' : 'false';
-      const paper = r.paper && isFinite(r.paper.pnl)
-        ? `${r.paper.pnl > 0 ? '+' : r.paper.pnl < 0 ? '−' : ''}$${Math.abs(r.paper.pnl).toFixed(2)}`
-        : '—';
-      const paperCls = r.paper && r.paper.pnl > 0 ? 'good' : r.paper && r.paper.pnl < 0 ? 'bad' : '';
       return `
         <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}"${r.hit === false ? ' title="Wrong call — this retrained the series model"' : ''}>
           <span class="pred-time">${time}</span>
           <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir}</span>
           <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
           <span class="pred-move">${move}</span>
-          <span class="pred-paper ${paperCls}">${paper}</span>
           <span class="pred-res">${result}</span>
         </div>
       `;
@@ -1178,6 +1159,8 @@ import { initAuth } from './auth.js?v=5';
   function onRefPrice(source, price) {
     if (!isFinite(price)) return;
     refSources[source] = { price, at: Date.now() };
+    const tickPrice = refComposite();
+    if (tickPrice != null) onSpot(tickPrice); // every tick, before the UI throttle
 
     // Throttle UI updates; feeds can print dozens of trades per second
     const nowMs = Date.now();
@@ -1467,6 +1450,7 @@ import { initAuth } from './auth.js?v=5';
 
       renderOrderbook(ob);
       renderWatch(ob);
+      if (windowInfo) onBook(currentTicker, yesPct, (windowInfo.closeMs - Date.now()) / 1000, windowInfo.target);
       renderPrediction(ob);
       renderPairAlert(ob);
       predTick();
@@ -1956,6 +1940,7 @@ import { initAuth } from './auth.js?v=5';
   });
 
   // ========== Init ==========
+  onHoldDone(() => syncJournal());
   replayHistory();
   backfillDaily();
   restoreHist();

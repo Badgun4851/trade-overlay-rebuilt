@@ -20,6 +20,83 @@ const MAX_GAP_MS = 5000;     // a longer gap (hidden tab, errors) restarts the c
 const KEY = 'kalshi_scalp_signals_v3';  // fresh log; v2 results were unreliable
 const MAX_SIGNALS = 200;
 
+// Flip-watch paper log (untested rule, settings are assumptions).
+// Sample every 5s. "Stable" = YES ask in 25-30c, within 2c, for 30s, no new low in
+// the last 15s. Flag when, within 60s of stable, the spot shortfall to target has
+// halved from its worst point in the last 60s, with 4+ minutes left.
+const TAPE_KEY = 'kalshi_tape_v1';
+const TAPE_MAX = 2160;       // about 3h at one row per 5s
+const SAMPLE_MS = 5000;
+let tape = [];
+try { tape = JSON.parse(localStorage.getItem(TAPE_KEY) || '[]') || []; } catch {}
+let flip = { ticker: null, stableAt: 0, done: false };
+
+function spotPrice() {
+  if (typeof document === 'undefined') return null;
+  const text = document.getElementById('binance-price')?.textContent || '';
+  const n = parseFloat(text.replace(/,/g, ''));
+  return Number.isFinite(n) ? n : null;
+}
+
+export function isStable(rows, now) {
+  const recent = rows.filter(r => now - r.t <= 36000);
+  if (recent.length < 6 || now - recent[0].t < 30000) return false;
+  if (recent.some((r, i) => i && r.t - recent[i - 1].t > 8000)) return false;
+  const asks = recent.map(r => r.ask);
+  if (asks.some(a => a == null || a < DIP_MIN || a > DIP_MAX)) return false;
+  if (Math.max(...asks) - Math.min(...asks) > STABLE_RANGE) return false;
+  const early = recent.filter(r => now - r.t > 15000).map(r => r.ask);
+  const late = recent.filter(r => now - r.t <= 15000).map(r => r.ask);
+  return Math.min(...late) >= Math.min(...early);
+}
+
+function watchFlip(ask, windowInfo, now) {
+  if (flip.ticker !== windowInfo.ticker) {
+    flip = {
+      ticker: windowInfo.ticker,
+      stableAt: 0,
+      done: signals.some(s => s.ticker === windowInfo.ticker && s.type === 'FLIP WATCH'),
+    };
+  }
+  const last = tape[tape.length - 1];
+  if (last && last.ticker === windowInfo.ticker && now - last.t < SAMPLE_MS) return;
+
+  const spot = spotPrice();
+  const gap = spot != null && windowInfo.target != null ? spot - windowInfo.target : null;
+  const secsLeft = Math.round((windowInfo.closeMs - now) / 1000);
+  tape.push({ t: now, ticker: windowInfo.ticker, ask: ask ?? null, gap, secsLeft });
+  if (tape.length > TAPE_MAX) tape.shift();
+  try { localStorage.setItem(TAPE_KEY, JSON.stringify(tape)); } catch {}
+
+  const rows = tape.filter(r => r.ticker === windowInfo.ticker);
+  if (isStable(rows, now)) flip.stableAt = now;
+  if (flip.done || !flip.stableAt || now - flip.stableAt > 60000) return;
+  if (secsLeft < 240 || gap == null || ask == null) return;
+
+  const gaps = rows.filter(r => now - r.t <= 60000 && r.gap != null).map(r => r.gap);
+  const worst = Math.min(...gaps);
+  if (!(worst < 0 && gap >= worst / 2)) return;
+
+  signals.unshift({
+    id: now + Math.random(),
+    ticker: windowInfo.ticker,
+    closeMs: windowInfo.closeMs,
+    type: 'FLIP WATCH',
+    entryPct: ask,
+    entryTime: now,
+    minutesIntoWindow: Math.round((now - windowInfo.startMs) / 6000) / 10,
+    worstGap: worst,
+    gap,
+    status: 'active',
+    exitPct: null,
+    exitTime: null,
+    multiplier: null,
+    pnlCents: null,
+  });
+  save();
+  flip.done = true;
+}
+
 // Estimated Kalshi taker fee per contract, in cents
 const fee = (p) => 7 * (p / 100) * (1 - p / 100);
 
@@ -93,12 +170,13 @@ export class Scalper {
     const bid = orderbook.bestYesBid;
     const ask = orderbook.bestYesAsk;
     quote = { ticker: windowInfo.ticker, bid, ask, t: now };
+    watchFlip(ask, windowInfo, now);
 
     if (!activeWindow || activeWindow.ticker !== windowInfo.ticker) {
       activeWindow = {
         ticker: windowInfo.ticker,
         samples: [],
-        signaled: signals.some(s => s.ticker === windowInfo.ticker),
+        signaled: signals.some(s => s.ticker === windowInfo.ticker && s.type === 'BUY YES'),
       };
     }
 
