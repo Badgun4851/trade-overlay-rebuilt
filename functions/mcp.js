@@ -567,6 +567,7 @@ async function getPredictionReview(env, args) {
   const totals = { clients: 0, calls: 0, hits: 0, miss: 0, paper: 0 };
   const bySeries = {};
   const buckets = {};
+  const holds = { rows: [], checks: 0, crossed: 0 };
   const recent = [];
   const clientModels = [];
   let latest = 0;
@@ -575,6 +576,12 @@ async function getPredictionReview(env, args) {
     if (!snap || !isFinite(snap.updatedAt) || snap.updatedAt < cutoff) continue;
     const hasLog = Array.isArray(snap.log) && snap.log.length > 0;
     const hasDaily = snap.daily && Object.keys(snap.daily).length > 0;
+    const h = snap.holds;
+    if (h) {
+      holds.checks += Number(h.checks) || 0; // base-rate counts are all-time
+      holds.crossed += Number(h.crossed) || 0;
+      for (const r of (h.rows || [])) if (r.t >= cutoff) holds.rows.push(r);
+    }
     if (!hasLog && !hasDaily) continue; // empty snapshots (smoke tests, idle tabs)
     totals.clients += 1;
     latest = Math.max(latest, snap.updatedAt);
@@ -697,6 +704,12 @@ async function getPredictionReview(env, args) {
       note: 'Compare hit vs miss averages. A signal only has edge when its hit average is clearly better aligned with the voted direction than its miss average.',
     },
     recentMisses,
+    holdAdvice: {
+      calls: holds.rows.length,
+      flipped: holds.rows.filter(r => r.flipped).length,
+      baseRatePct: holds.checks ? Math.round((holds.crossed / holds.checks) * 100) : null,
+      recentWrong: holds.rows.filter(r => !r.flipped).sort((a, b) => b.t - a.t).slice(0, 20),
+    },
     dashboardWeights: clientModels.slice(-20),
     reviewedWeights,
     reviewChecklist: [
