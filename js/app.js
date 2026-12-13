@@ -762,7 +762,7 @@ import { initAuth } from './auth.js?v=5';
       leftPriceScale: {
         borderColor: isDark ? '#1e2329' : '#e0e3eb',
         scaleMargins: { top: 0.15, bottom: 0.15 },
-        visible: chartMode === 'line',
+        visible: true,
       },
       timeScale: {
         borderColor: isDark ? '#1e2329' : '#e0e3eb',
@@ -855,17 +855,21 @@ import { initAuth } from './auth.js?v=5';
     if (yesCandles.length) candlesSeries.setData(yesCandles);
     updateCandleLinings();
 
-    // Reference price line (left scale, asset price) — line mode only
+    // Reference price line (left scale, asset price). It stays attached in both
+    // modes to keep the left scale alive, but candle mode makes it transparent
+    // so only the dashed target line is visible over the bars.
     binanceLine = chart.addLineSeries({
-      color: '#0ecb81',
+      color: chartMode === 'candles' ? 'rgba(0,0,0,0)' : '#0ecb81',
       lineWidth: 1,
       priceLineVisible: false,
-      lastValueVisible: true,
+      lastValueVisible: chartMode === 'line',
+      crosshairMarkerVisible: chartMode === 'line',
       priceScaleId: 'left',
-      visible: chartMode === 'line',
+      visible: true,
     });
 
-    // Kalshi settlement target (left scale, asset price) — dashed yellow
+    // Kalshi settlement target (left scale, asset price) — dashed yellow,
+    // shown in both candle and line modes.
     targetLine = chart.addLineSeries({
       color: '#f0b90b',
       lineWidth: 1,
@@ -874,7 +878,7 @@ import { initAuth } from './auth.js?v=5';
       lastValueVisible: true,
       priceScaleId: 'left',
       title: 'Target',
-      visible: chartMode === 'line',
+      visible: true,
     });
 
     // Dip zone bands on YES% scale (right)
@@ -1046,11 +1050,16 @@ import { initAuth } from './auth.js?v=5';
     const candleOn = chartMode === 'candles';
     if (yesLine) yesLine.applyOptions({ visible: lineOn });
     if (noLine) noLine.applyOptions({ visible: lineOn });
-    if (binanceLine) binanceLine.applyOptions({ visible: lineOn });
-    if (targetLine) targetLine.applyOptions({ visible: lineOn });
+    // The spot line feeds the left scale in both modes; only line mode paints it.
+    if (binanceLine) binanceLine.applyOptions({
+      color: lineOn ? '#0ecb81' : 'rgba(0,0,0,0)',
+      lastValueVisible: lineOn,
+      crosshairMarkerVisible: lineOn,
+    });
+    if (targetLine) targetLine.applyOptions({ visible: true });
     if (chart && chart.__dipTop) chart.__dipTop.applyOptions({ visible: lineOn });
     if (chart && chart.__dipBot) chart.__dipBot.applyOptions({ visible: lineOn });
-    if (chart) chart.priceScale('left').applyOptions({ visible: lineOn });
+    if (chart) chart.priceScale('left').applyOptions({ visible: true });
     if (candlesSeries) candlesSeries.applyOptions({ visible: candleOn });
     if (candleHighSeries) candleHighSeries.applyOptions({ visible: candleOn });
     if (candleLowSeries) candleLowSeries.applyOptions({ visible: candleOn });
