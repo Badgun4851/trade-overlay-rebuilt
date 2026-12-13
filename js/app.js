@@ -103,6 +103,10 @@ import { initAuth } from './auth.js?v=5';
   let noLine = null;
   let binanceLine = null;
   let targetLine = null;
+  let candleHighLine = null;   // gold - current candle high
+  let candleLowLine = null;    // gold - current candle low
+  let candleHighSeries = null; // red - continuous line along every candle high
+  let candleLowSeries = null;  // red - continuous line along every candle low
   let yesPrices = [];
   let noPrices = [];
   let binancePrices = [];
@@ -758,7 +762,7 @@ import { initAuth } from './auth.js?v=5';
       leftPriceScale: {
         borderColor: isDark ? '#1e2329' : '#e0e3eb',
         scaleMargins: { top: 0.15, bottom: 0.15 },
-        visible: true,
+        visible: chartMode === 'line',
       },
       timeScale: {
         borderColor: isDark ? '#1e2329' : '#e0e3eb',
@@ -789,13 +793,16 @@ import { initAuth } from './auth.js?v=5';
       visible: chartMode === 'line',
     });
 
-    // YES % candlesticks (right scale, 0-100) — one bar per minute. Blue = up,
-    // red = down, matching the YES line palette.
+    // YES % candlesticks (right scale, 0-100) — one bar per minute. Palette
+    // matches the glimmer-dime chart: Binance green up, red down, visible
+    // borders and wicks plus gold high/low linings.
     candlesSeries = chart.addCandlestickSeries({
-      upColor: '#00bfff',
+      upColor: '#0ecb81',
       downColor: '#f6465d',
-      borderVisible: false,
-      wickUpColor: '#00bfff',
+      borderUpColor: '#0ecb81',
+      borderDownColor: '#f6465d',
+      borderVisible: true,
+      wickUpColor: '#0ecb81',
       wickDownColor: '#f6465d',
       // Red dashed last-price line + % label live inside the plot pane, so the
       // current candle level is readable without hovering over the bars.
@@ -807,15 +814,55 @@ import { initAuth } from './auth.js?v=5';
       priceScaleId: 'right',
       visible: chartMode === 'candles',
     });
-    if (yesCandles.length) candlesSeries.setData(yesCandles);
 
-    // Reference price line (left scale, asset price)
+    // Glimmer-style linings: gold H/L markers on the live candle…
+    candleHighLine = candlesSeries.createPriceLine({
+      price: 0,
+      color: 'rgba(240, 185, 11, 0.85)',
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Solid,
+      axisLabelVisible: true,
+      title: 'H',
+    });
+    candleLowLine = candlesSeries.createPriceLine({
+      price: 0,
+      color: 'rgba(240, 185, 11, 0.85)',
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Solid,
+      axisLabelVisible: true,
+      title: 'L',
+    });
+
+    // …and continuous red lines that trace every candle's high and low.
+    candleHighSeries = chart.addLineSeries({
+      color: '#ff3b30',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      priceScaleId: 'right',
+      visible: chartMode === 'candles',
+    });
+    candleLowSeries = chart.addLineSeries({
+      color: '#ff3b30',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      priceScaleId: 'right',
+      visible: chartMode === 'candles',
+    });
+    if (yesCandles.length) candlesSeries.setData(yesCandles);
+    updateCandleLinings();
+
+    // Reference price line (left scale, asset price) — line mode only
     binanceLine = chart.addLineSeries({
       color: '#0ecb81',
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: true,
       priceScaleId: 'left',
+      visible: chartMode === 'line',
     });
 
     // Kalshi settlement target (left scale, asset price) — dashed yellow
@@ -827,6 +874,7 @@ import { initAuth } from './auth.js?v=5';
       lastValueVisible: true,
       priceScaleId: 'left',
       title: 'Target',
+      visible: chartMode === 'line',
     });
 
     // Dip zone bands on YES% scale (right)
@@ -836,6 +884,7 @@ import { initAuth } from './auth.js?v=5';
       priceLineVisible: false,
       lastValueVisible: false,
       priceScaleId: 'right',
+      visible: chartMode === 'line',
     });
     const dipBandBot = chart.addLineSeries({
       color: 'rgba(246, 70, 93, 0.35)',
@@ -843,6 +892,7 @@ import { initAuth } from './auth.js?v=5';
       priceLineVisible: false,
       lastValueVisible: false,
       priceScaleId: 'right',
+      visible: chartMode === 'line',
     });
 
     chart.__dipTop = dipBandTop;
@@ -917,6 +967,21 @@ import { initAuth } from './auth.js?v=5';
     if (chart.__dipBot) chart.__dipBot.setData([{ time: startSec, value: 25 }, { time: closeSec, value: 25 }]);
   }
 
+  // Mirror the glimmer candle linings: gold H/L at the live bar and red lines
+  // connected across every candle high / low.
+  function updateCandleLinings() {
+    if (!candlesSeries || !yesCandles.length) return;
+    const last = yesCandles[yesCandles.length - 1];
+    if (candleHighLine) candleHighLine.applyOptions({ price: last.high });
+    if (candleLowLine) candleLowLine.applyOptions({ price: last.low });
+    if (candleHighSeries) {
+      candleHighSeries.setData(yesCandles.map(c => ({ time: c.time, value: c.high })));
+    }
+    if (candleLowSeries) {
+      candleLowSeries.setData(yesCandles.map(c => ({ time: c.time, value: c.low })));
+    }
+  }
+
   function applySeriesData() {
     if (!chart) return;
     if (yesLine) yesLine.setData(yesPrices);
@@ -924,6 +989,7 @@ import { initAuth } from './auth.js?v=5';
     if (binanceLine) binanceLine.setData(binancePrices);
     if (targetLine) targetLine.setData(targetPrices);
     if (candlesSeries) candlesSeries.setData(yesCandles);
+    updateCandleLinings();
     applyWindowLines();
   }
 
@@ -964,9 +1030,18 @@ import { initAuth } from './auth.js?v=5';
   function setChartMode(mode) {
     chartMode = mode === 'candles' ? 'candles' : 'line';
     try { localStorage.setItem(MODE_KEY, chartMode); } catch (_) {}
-    if (yesLine) yesLine.applyOptions({ visible: chartMode === 'line' });
-    if (noLine) noLine.applyOptions({ visible: chartMode === 'line' });
-    if (candlesSeries) candlesSeries.applyOptions({ visible: chartMode === 'candles' });
+    const lineOn = chartMode === 'line';
+    const candleOn = chartMode === 'candles';
+    if (yesLine) yesLine.applyOptions({ visible: lineOn });
+    if (noLine) noLine.applyOptions({ visible: lineOn });
+    if (binanceLine) binanceLine.applyOptions({ visible: lineOn });
+    if (targetLine) targetLine.applyOptions({ visible: lineOn });
+    if (chart && chart.__dipTop) chart.__dipTop.applyOptions({ visible: lineOn });
+    if (chart && chart.__dipBot) chart.__dipBot.applyOptions({ visible: lineOn });
+    if (chart) chart.priceScale('left').applyOptions({ visible: lineOn });
+    if (candlesSeries) candlesSeries.applyOptions({ visible: candleOn });
+    if (candleHighSeries) candleHighSeries.applyOptions({ visible: candleOn });
+    if (candleLowSeries) candleLowSeries.applyOptions({ visible: candleOn });
     updateModeButton();
     applySeriesData();
     if (chartMode === 'candles') {
@@ -1024,16 +1099,26 @@ import { initAuth } from './auth.js?v=5';
       : `${pairState === 'split' ? '↔' : '→'} ${Math.round(hi)}/${Math.round(lo)} · ${ratio.toFixed(2)}×`;
     el.className = 'pair-alert ' + pairState;
 
-    const ly = yesLine.priceToCoordinate(yp);
-    const ny = noLine.priceToCoordinate(np);
-    if (ly == null || ny == null) { el.classList.add('hidden'); return; }
+    let y = null;
+    let xTime = null;
+    if (chartMode === 'candles' && candlesSeries && yesCandles.length) {
+      const lastC = yesCandles[yesCandles.length - 1];
+      y = candlesSeries.priceToCoordinate(lastC.close);
+      xTime = lastC.time;
+    } else if (yesLine && noLine) {
+      const ly = yesLine.priceToCoordinate(yp);
+      const ny = noLine.priceToCoordinate(np);
+      if (ly != null && ny != null) y = (ly + ny) / 2;
+      const last = yesPrices[yesPrices.length - 1];
+      xTime = last ? last.time : null;
+    }
+    if (y == null) { el.classList.add('hidden'); return; }
 
-    const last = yesPrices[yesPrices.length - 1];
-    let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
+    let x = xTime != null ? chart.timeScale().timeToCoordinate(xTime) : null;
     if (x == null) x = chartContainer.clientWidth - 80;
 
     el.classList.remove('hidden');
-    placeOverlay(el, x - 8, (ly + ny) / 2);
+    placeOverlay(el, x - 8, y);
   }
 
   // ========== Order-book prediction (spike / drop odds) ==========
@@ -1080,11 +1165,20 @@ import { initAuth } from './auth.js?v=5';
     if (Date.now() < lastMissUntil) el.classList.add('miss');
     el.title = `${pct}% ${up ? 'spike' : 'drop'} · top-5 flow ${Math.round(imbalance * 100)}% · YES 60s ${features.yesMom >= 0 ? '+' : ''}${features.yesMom.toFixed(2)} · spot 60s ${features.refMom >= 0 ? '+' : ''}${features.refMom.toFixed(2)}`;
 
-    const y = binanceLine.priceToCoordinate(binancePrice);
+    let anchorSeries = binanceLine;
+    let anchorPrice = binancePrice;
+    let anchorTime = binancePrices.length ? binancePrices[binancePrices.length - 1].time : null;
+    if (chartMode === 'candles' && candlesSeries && yesCandles.length) {
+      const lastC = yesCandles[yesCandles.length - 1];
+      anchorSeries = candlesSeries;
+      anchorPrice = lastC.close;
+      anchorTime = lastC.time;
+    }
+    if (!anchorSeries) { el.classList.add('hidden'); return; }
+    const y = anchorSeries.priceToCoordinate(anchorPrice);
     if (y == null) { el.classList.add('hidden'); return; }
 
-    const last = binancePrices[binancePrices.length - 1];
-    let x = last ? chart.timeScale().timeToCoordinate(last.time) : null;
+    let x = anchorTime != null ? chart.timeScale().timeToCoordinate(anchorTime) : null;
     if (x == null) x = chartContainer.clientWidth - 80;
 
     el.classList.remove('hidden');
@@ -1418,6 +1512,7 @@ import { initAuth } from './auth.js?v=5';
         // Session view: drop candles that belong to earlier windows.
         pruneCandles();
         if (candlesSeries) candlesSeries.setData(yesCandles);
+        updateCandleLinings();
       }
       if (noPct != null) {
         if (noPrices.length && noPrices[noPrices.length - 1].time === nowSec) {
