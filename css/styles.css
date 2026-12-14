@@ -180,7 +180,11 @@ html, body {
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
+  position: relative;
+  z-index: 3;
+  flex-shrink: 0;
 }
 
 .timeframes::-webkit-scrollbar {
@@ -195,8 +199,10 @@ html, body {
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.2;
   border-radius: 4px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .tf-btn.active {
@@ -284,6 +290,29 @@ html, body {
   }
   #chart-container {
     min-height: 62vh;
+  }
+}
+
+@media (max-width: 899px) {
+  /* Phones: never squeeze the timeframe/mode toggles or the entry bar.
+     Let the page scroll instead, so nothing is clipped by the chart. */
+  html, body {
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  #app {
+    min-height: 100vh;
+    height: auto;
+  }
+  #tab-chart {
+    flex: none;
+  }
+  #tab-chart #chart-container {
+    flex: none;
+    height: 340px;
+    min-height: 340px;
   }
 }
 
@@ -1480,6 +1509,9 @@ body.auth-open { overflow: hidden; }
   font-size: 12px;
   min-height: 36px;
   flex-wrap: wrap;
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
 }
 
 .pos-title {
@@ -1589,14 +1621,21 @@ body.auth-open { overflow: hidden; }
 .pos-hint.bad { color: #f6465d; }
 
 @media (max-width: 620px) {
-  .position-bar { gap: 6px; }
+  .position-bar {
+    gap: 6px 8px;
+    padding: 6px 10px;
+    align-items: flex-start;
+  }
   .pos-title { display: none; }
+  .pos-input { width: 52px; padding: 4px 6px; }
+  .pos-side-btn { padding: 4px 8px; }
   .pos-readout {
     width: 100%;
     margin-left: 0;
     justify-content: space-between;
+    gap: 6px;
   }
-  .pos-hint { white-space: normal; }
+  .pos-hint { white-space: normal; line-height: 1.3; }
 }
 
 /* ===== Full-screen flicker + sell alert ===== */
