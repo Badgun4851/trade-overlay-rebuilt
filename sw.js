@@ -1,4 +1,4 @@
-﻿const CACHE_NAME = 'trade-overlay-clean-v33';
+﻿const CACHE_NAME = 'trade-overlay-clean-v39';
 const ASSETS = [
   './',
   './index.html',
@@ -51,6 +51,12 @@ self.addEventListener('fetch', (event) => {
       .catch(() => caches.match(event.request))
   );
 });
+
+
+
+
+
+
 
 
 
