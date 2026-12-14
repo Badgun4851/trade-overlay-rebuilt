@@ -68,6 +68,17 @@ import { initAuth } from './auth.js?v=5';
   const predSummaryEl = document.getElementById('pred-summary');
   const pairGapEl = document.getElementById('pair-gap');
 
+  // Position calculator (above the chart) + sell alert
+  const entryPctInput = document.getElementById('entry-pct');
+  const posPnlEl = document.getElementById('pos-pnl');
+  const posHintEl = document.getElementById('pos-hint');
+  const posSideBtns = document.querySelectorAll('.pos-side-btn');
+  const exitFlash = document.getElementById('exit-flash');
+  const exitAlert = document.getElementById('exit-alert');
+  const exitAlertTitle = document.getElementById('exit-alert-title');
+  const exitAlertDetail = document.getElementById('exit-alert-detail');
+  const exitAlertNever = document.getElementById('exit-alert-never');
+
   // Orderbook tab DOM
   const obYesBids = document.getElementById('ob-yes-bids');
   const obYesAsks = document.getElementById('ob-yes-asks');
@@ -120,6 +131,18 @@ import { initAuth } from './auth.js?v=5';
   let predImbalance = 0;     // last top-5 order-book imbalance (feature for retraining)
   let lastMissUntil = 0;
   let pairState = 'none'; // none | watch | collide | split
+
+  // Position calculator + sell alert (fed by the "My entry" input)
+  const POS_KEY = 'kalshi_position_v1';
+  const takerFeeCents = (p) => 7 * (p / 100) * (1 - p / 100);
+  let posEntry = null;             // your fill price in %
+  let posSide = 'yes';             // 'yes' | 'no'
+  let posPeakExit = null;          // best executable exit since entry (profit give-back)
+  let exitAlertVisibleUntil = 0;   // banner auto-hide deadline
+  let exitAlertSuppressUntil = 0;  // "Nevermind" silence deadline
+  let exitAlertKey = '';           // dedupe key for the current alert type
+  let exitFlashAt = 0;             // last green flicker
+  let exitFlashTimer = null;
 
   // Chart history (survives refresh) + line/candlestick mode
   const HIST_KEY = 'kalshi_chart_hist_v1';
@@ -1553,15 +1576,33 @@ import { initAuth } from './auth.js?v=5';
         windowTimerEl.textContent = `Window: ${mins}m ${secs}s left`;
 
         const inWindow = yesPrices.filter(p => p.time * 1000 >= windowInfo.startMs);
-        const lowNum = inWindow.length ? Math.min(...inWindow.map(p => p.value)) : null;
-        const low = lowNum != null ? lowNum.toFixed(1) : '-';
-        let peakAfter = '-';
-        if (lowNum != null) {
-          const dipIdx = inWindow.findIndex(p => p.value === lowNum);
-          const after = dipIdx >= 0 ? inWindow.slice(dipIdx + 1) : [];
-          if (after.length) peakAfter = Math.max(...after.map(p => p.value)).toFixed(1);
-        }
-        windowDipEl.textContent = `Dip: ${low}% · Peak after: ${peakAfter}%`;
+        // Track the dip AND the recovery peak on BOTH sides. YES uses the raw
+        // YES% series; NO is the reverse side (100 − YES), so a market flip
+        // produces a real NO dip instead of only the YES high-water mark.
+        const dipPeak = (series) => {
+          if (!series.length) return null;
+          let low = Infinity;
+          let lowAt = -1;
+          for (let i = 0; i < series.length; i++) {
+            if (series[i].value < low) { low = series[i].value; lowAt = i; }
+          }
+          let peak = series[series.length - 1].value;
+          for (let i = lowAt + 1; i < series.length; i++) {
+            if (series[i].value > peak) peak = series[i].value;
+          }
+          return { low, peak };
+        };
+        const yesSide = dipPeak(inWindow);
+        const noSide = dipPeak(inWindow.map(p => ({ time: p.time, value: 100 - p.value })));
+        const fmtDip = (d) => (d ? `${d.low.toFixed(1)}→${d.peak.toFixed(1)}` : '—');
+        // The cheap/active side (below 50%) gets the ▸ marker.
+        const activeSide = yesPct != null && yesPct < 50 ? 'YES' : 'NO';
+        windowDipEl.textContent =
+          `Dip ${activeSide === 'YES' ? '▸' : ''}YES ${fmtDip(yesSide)} · ` +
+          `${activeSide === 'NO' ? '▸' : ''}NO ${fmtDip(noSide)}`;
+        windowDipEl.title =
+          `YES low ${yesSide ? yesSide.low.toFixed(1) : '—'}% → peak ${yesSide ? yesSide.peak.toFixed(1) : '—'}% · ` +
+          `NO low ${noSide ? noSide.low.toFixed(1) : '—'}% → peak ${noSide ? noSide.peak.toFixed(1) : '—'}%`;
       }
 
       renderOrderbook(ob);
@@ -1569,6 +1610,7 @@ import { initAuth } from './auth.js?v=5';
       if (windowInfo) onBook(currentTicker, yesPct, (windowInfo.closeMs - Date.now()) / 1000, windowInfo.target);
       renderPrediction(ob);
       renderPairAlert(ob);
+      renderPosition();
       predTick();
 
       if (windowInfo) {
@@ -1655,6 +1697,234 @@ import { initAuth } from './auth.js?v=5';
     obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + '¢' : '—';
     obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + '¢' : '—';
   }
+
+  // ========== Position calculator + sell alert ==========
+  // You type the fill % you actually got, pick the side, and the panel shows
+  // net P&L after Kalshi taker fees on BOTH legs. When the position is at risk
+  // (stop, reversal, profit give-back, last 4 min) the page flickers green and
+  // a sell banner appears. "Nevermind" flickers red and silences it.
+  function posMarkPct(ob) {
+    if (!ob) return null;
+    return posSide === 'yes' ? ob.yesPct() : ob.noPct();
+  }
+
+  // Executable exit: sell YES at the YES bid; sell NO at (100 − YES ask).
+  function posExitBid(ob) {
+    if (!ob) return null;
+    if (posSide === 'yes') return ob.bestYesBid != null ? ob.bestYesBid : ob.yesPct();
+    return ob.bestYesAsk != null ? 100 - ob.bestYesAsk : ob.noPct();
+  }
+
+  function savePosition() {
+    try { localStorage.setItem(POS_KEY, JSON.stringify({ pct: posEntry, side: posSide })); } catch (_) {}
+  }
+
+  function parseEntryPct(raw) {
+    const n = parseFloat(String(raw).replace(/[^0-9.]/g, ''));
+    if (!Number.isFinite(n)) return null;
+    return Math.min(99, Math.max(1, Math.round(n * 10) / 10));
+  }
+
+  function hideExitAlert() {
+    if (exitAlert) exitAlert.classList.add('hidden');
+  }
+
+  function resetExitAlert() {
+    posPeakExit = null;
+    exitAlertSuppressUntil = 0;
+    exitAlertKey = '';
+    exitAlertVisibleUntil = 0;
+    hideExitAlert();
+  }
+
+  function flashScreen(color) {
+    if (!exitFlash) return;
+    exitFlash.classList.remove('on', 'green', 'red');
+    // Restart the CSS animation even if the same colour fires twice.
+    void exitFlash.offsetWidth;
+    exitFlash.classList.add(color, 'on');
+    clearTimeout(exitFlashTimer);
+    exitFlashTimer = setTimeout(() => exitFlash.classList.remove('on', 'green', 'red'), 1900);
+  }
+
+  function showExitBanner(alert, key) {
+    if (!exitAlert) return;
+    const now = Date.now();
+    if (now < exitAlertSuppressUntil) return;
+
+    exitAlert.classList.remove('hidden');
+    if (exitAlertTitle) exitAlertTitle.textContent = alert.title;
+    if (exitAlertDetail) exitAlertDetail.textContent = alert.detail;
+    exitAlertVisibleUntil = now + 15000;
+
+    // One green flicker per condition, then a reminder every 60s while it holds.
+    if (key !== exitAlertKey || now - exitFlashAt > 60000) {
+      exitAlertKey = key;
+      exitFlashAt = now;
+      flashScreen('green');
+      try { navigator.vibrate?.([200, 80, 200]); } catch (_) {}
+    }
+  }
+
+  function renderPosition() {
+    if (!posPnlEl || !posHintEl) return;
+    const entry = posEntry;
+    if (entry == null) {
+      posPnlEl.textContent = '—';
+      posPnlEl.className = 'pos-pnl flat';
+      posHintEl.textContent = 'Enter your fill to see net P&L after fees';
+      posHintEl.className = 'pos-hint';
+      posPnlEl.title = '';
+      posPeakExit = null;
+      hideExitAlert();
+      return;
+    }
+
+    const ob = orderbook;
+    const mark = posMarkPct(ob);
+    const exitBid = posExitBid(ob);
+    if (mark == null || exitBid == null) {
+      posPnlEl.textContent = '…';
+      posPnlEl.className = 'pos-pnl flat';
+      posHintEl.textContent = 'Waiting for the order book…';
+      posHintEl.className = 'pos-hint';
+      return;
+    }
+
+    const entryFee = takerFeeCents(entry);
+    const exitFee = takerFeeCents(exitBid);
+    const net = exitBid - entry - entryFee - exitFee;
+    const roi = entry > 0 ? (net / entry) * 100 : 0;
+
+    // Track the best exit since the position was set, to catch profit give-back.
+    if (posPeakExit == null || exitBid > posPeakExit) posPeakExit = exitBid;
+
+    // Break-even exit price: exit − entry − entry fee − exit fee = 0
+    let be = entry + entryFee;
+    for (let i = 0; i < 12; i++) be = entry + entryFee + takerFeeCents(be);
+    be = Math.min(99.9, Math.max(0, be));
+
+    const now = Date.now();
+    let minutesIn = null;
+    let secsLeft = null;
+    if (windowInfo) {
+      minutesIn = (now - windowInfo.startMs) / 60000;
+      secsLeft = (windowInfo.closeMs - now) / 1000;
+    }
+
+    const against = posSide === 'yes' ? predSide < 0 : predSide > 0;
+    const reversalFlow = predConfident && against;
+    const lastFour = secsLeft != null && secsLeft <= 240;
+    const giveBack = posPeakExit - exitBid >= 8;
+
+    let hint = '';
+    let cls = '';
+    let alert = null;
+
+    if (exitBid >= 90) {
+      hint = `Target hit — cash +${net.toFixed(1)}¢/sh`;
+      cls = 'good';
+      alert = { title: 'Cash out — target hit', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · +${net.toFixed(1)}¢/sh after fees. Lock it in.` };
+    } else if (exitBid <= 20) {
+      hint = `Stop zone — cut loss ${net.toFixed(1)}¢/sh`;
+      cls = 'bad';
+      alert = { title: 'Cut the loss', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Stop zone hit.` };
+    } else if (reversalFlow && net <= 0) {
+      hint = `Reversal flip — cash ${net.toFixed(1)}¢/sh`;
+      cls = 'bad';
+      alert = { title: 'Reversal — sell off', detail: `Model flipped against your ${posSide.toUpperCase()} · ${net.toFixed(1)}¢/sh. Exit before it drops more.` };
+    } else if (giveBack && net > 0) {
+      hint = `Off the peak — lock +${net.toFixed(1)}¢/sh`;
+      cls = 'good';
+      alert = { title: 'Lock the profit', detail: `${posSide.toUpperCase()} fell ${(posPeakExit - exitBid).toFixed(1)}¢ from its peak · still +${net.toFixed(1)}¢/sh.` };
+    } else if (reversalFlow && net > 0) {
+      hint = `Reversal warning — lock +${net.toFixed(1)}¢/sh`;
+      cls = 'warn';
+      alert = { title: 'Reversal warning', detail: `Model flipped against your ${posSide.toUpperCase()} · +${net.toFixed(1)}¢/sh. Consider cashing.` };
+    } else if (minutesIn != null && minutesIn >= 3 && minutesIn <= 8 && exitBid <= entry * 0.55) {
+      hint = 'Lost 45% — re-check / cash';
+      cls = 'bad';
+      alert = { title: 'Bid lost 45%', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% vs entry ${entry.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Cash the remainder.` };
+    } else if (lastFour) {
+      hint = 'Last 4 min — no new bids, manage exit';
+      cls = 'warn';
+      alert = { title: 'Last 4 minutes', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh. No new bids — cash or hold to settle.` };
+    } else if (net > 0) {
+      hint = `Hold to 90% — now +${net.toFixed(1)}¢/sh (BE ${be.toFixed(1)}%)`;
+      cls = 'good';
+    } else {
+      hint = `Hold — ${net.toFixed(1)}¢/sh, need ${be.toFixed(1)}% to break even`;
+      cls = 'warn';
+    }
+
+    posPnlEl.textContent = `${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh · ${roi >= 0 ? '+' : ''}${roi.toFixed(0)}%`;
+    posPnlEl.className = 'pos-pnl ' + (net > 0.05 ? 'up' : net < -0.05 ? 'down' : 'flat');
+    posHintEl.textContent = hint;
+    posHintEl.className = 'pos-hint ' + cls;
+    posPnlEl.title = `Entry ${entry.toFixed(1)}% ${posSide.toUpperCase()} · now ${mark.toFixed(1)}% (sell ${exitBid.toFixed(1)}%) · entry fee ${entryFee.toFixed(2)}¢ · exit fee ${exitFee.toFixed(2)}¢ · peak ${posPeakExit.toFixed(1)}%`;
+
+    // Don't fire an alert while the user is still typing the fill.
+    const allowAlert = document.activeElement !== entryPctInput;
+    if (alert && allowAlert) {
+      showExitBanner(alert, `${posSide}:${alert.title}`);
+    } else if (!alert && now > exitAlertVisibleUntil) {
+      if (exitAlertKey) exitAlertKey = '';
+      hideExitAlert();
+    }
+  }
+
+  // Restore the saved fill + side.
+  try {
+    const saved = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+    if (saved && Number.isFinite(saved.pct)) posEntry = Math.min(99, Math.max(1, saved.pct));
+    if (saved && (saved.side === 'yes' || saved.side === 'no')) posSide = saved.side;
+  } catch (_) {}
+  if (entryPctInput && posEntry != null) entryPctInput.value = String(posEntry);
+  posSideBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.side === posSide));
+
+  if (entryPctInput) {
+    entryPctInput.addEventListener('input', () => {
+      posEntry = parseEntryPct(entryPctInput.value);
+      posPeakExit = null;
+      exitAlertSuppressUntil = 0;
+      exitAlertKey = '';
+      savePosition();
+      renderPosition();
+    });
+    entryPctInput.addEventListener('change', () => {
+      posEntry = parseEntryPct(entryPctInput.value);
+      if (entryPctInput.value.trim() !== '') {
+        entryPctInput.value = posEntry == null ? '' : String(posEntry);
+      } else {
+        entryPctInput.value = '';
+      }
+      resetExitAlert();
+      savePosition();
+      renderPosition();
+    });
+  }
+
+  posSideBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      posSide = btn.dataset.side === 'no' ? 'no' : 'yes';
+      posSideBtns.forEach(b => b.classList.toggle('active', b === btn));
+      resetExitAlert();
+      savePosition();
+      renderPosition();
+    });
+  });
+
+  if (exitAlertNever) {
+    exitAlertNever.addEventListener('click', () => {
+      hideExitAlert();
+      flashScreen('red');
+      exitAlertSuppressUntil = Date.now() + 60000;
+      exitAlertKey = '';
+      try { navigator.vibrate?.(120); } catch (_) {}
+    });
+  }
+
+  renderPosition();
 
   // ========== Scalp signals ==========
   function showScalpBanner(signal) {
