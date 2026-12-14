@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=18" />
+  <link rel="stylesheet" href="css/styles.css?v=20" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=37"></script>
+  <script type="module" src="js/app.js?v=39"></script>
   <style>
     .rest { padding: 6px 12px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; border-top: 1px solid var(--border); }
     .rest-row { display: flex; justify-content: space-between; gap: 8px; }
@@ -72,6 +72,24 @@
       <div class="timeframes">
         <button class="tf-btn active" data-interval="15m">15m window</button>
         <button id="mode-btn" class="tf-btn" type="button" title="Toggle line / candlestick chart">Line</button>
+      </div>
+
+      <!-- Position calculator: your fill price + live fee-aware P&L -->
+      <div class="position-bar" id="position-bar">
+        <span class="pos-title">My entry</span>
+        <div class="pos-input-wrap">
+          <input id="entry-pct" class="pos-input" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+                 placeholder="42" aria-label="Your entry price in percent" />
+          <span class="pos-unit">%</span>
+        </div>
+        <div class="pos-side" role="group" aria-label="Position side">
+          <button type="button" class="pos-side-btn active" data-side="yes">YES</button>
+          <button type="button" class="pos-side-btn" data-side="no">NO</button>
+        </div>
+        <div class="pos-readout">
+          <span id="pos-pnl" class="pos-pnl flat">—</span>
+          <span id="pos-hint" class="pos-hint">Enter your fill to see net P&amp;L after fees</span>
+        </div>
       </div>
 
       <!-- Scalp alert banner -->
@@ -394,6 +412,21 @@
       </a>
       <a class="support-link" href="mailto:robbab4851@gmail.com?subject=Kalshi%20Scalp%20Overlay%20Support">Email support</a>
     </footer>
+
+    <!-- Screen flicker + sell alert driven by your entry -->
+    <div id="exit-flash" class="exit-flash" aria-hidden="true"></div>
+    <div id="exit-alert" class="exit-alert hidden" role="alert" aria-live="assertive">
+      <div class="exit-alert-main">
+        <span id="exit-alert-icon" class="exit-alert-icon">⚠</span>
+        <div class="exit-alert-text">
+          <div id="exit-alert-title" class="exit-alert-title">Cash out</div>
+          <div id="exit-alert-detail" class="exit-alert-detail">—</div>
+        </div>
+      </div>
+      <button id="exit-alert-never" class="exit-alert-never" type="button"
+              title="False alert — flicker red and silence this alert for a minute">Nevermind</button>
+    </div>
   </div>
 </body>
 </html>
+
