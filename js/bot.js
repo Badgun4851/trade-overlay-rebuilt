@@ -124,6 +124,10 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   }
   profitSince = 0;
   const secsLeft = (windowInfo.closeMs - now) / 1000;
+  if (opts.noEntry) {
+    low = null;
+    return render(String(opts.noEntry));
+  }
   if (opts.cooldownUntil && now < opts.cooldownUntil) {
     low = null;
     const left = Math.max(1, Math.ceil((opts.cooldownUntil - now) / 1000));
@@ -141,4 +145,5 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   save();
   render(ought  @ ¢ (fee ¢) → sell >= ¢);
 }
+
 
