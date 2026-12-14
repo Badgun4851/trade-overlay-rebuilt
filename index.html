@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=23" />
+  <link rel="stylesheet" href="css/styles.css?v=25" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=42"></script>
+  <script type="module" src="js/app.js?v=44"></script>
   <style>
     .rest { padding: 6px 12px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; border-top: 1px solid var(--border); }
     .rest-row { display: flex; justify-content: space-between; gap: 8px; }
@@ -121,6 +121,7 @@
         <div id="pair-gap" class="win-gap">Gap: —</div>
         <div id="watch15" class="win-gap">Next 15s: waiting</div>
         <div id="hold15" class="win-gap">Hold: waiting</div>
+        <div id="bot-status" class="win-gap">Paper bot: waiting</div>
         <div class="win-pred">
           <span id="pred-stats" class="win-pred-score">Pred: —</span>
           <button id="pred-wrong" class="pred-wrong" title="Prediction wrong? Log a correction and retrain the odds" aria-label="Mark the last prediction wrong">↺</button>
@@ -199,7 +200,13 @@
             <span class="toggle-slider"></span>
           </label>
           <span class="toggle-label">Scalp alerts on</span>
+          <label class="tp-inline" for="tp-cents" title="Sell when your profit is at least this many cents per share (after fees).">
+            <span>Take profit</span>
+            <input id="tp-cents" class="tp-input" type="number" min="1" max="99" step="1" value="5" inputmode="numeric" />
+            <span>¢/share</span>
+          </label>
         </div>
+        <p class="tp-note">Fee rule (Kalshi): <code>fee = ceil(0.07 × shares × P × (1 − P))</code> (P = price in dollars). Set “Take profit” to the cents you want to keep. Example: buy at 10¢, set 40¢ → the bot sells when your net gain is 40¢ per share (after fees).</p>
 
         <div class="scalp-thresholds">
           <div class="thresh">
@@ -289,6 +296,58 @@
           </div>
         </div>
 
+        <!-- How to connect MCP (read-only market tools for AI apps) -->
+        <div class="app-card mcp-card" id="mcp-card">
+          <div class="app-head">
+            <div>
+              <h3>Connect the robot helper (MCP)</h3>
+              <p class="app-sub">This lets an AI helper (Claude, ChatGPT, Grok, or Cursor) read live market numbers for you. It can only look — it can <strong>not</strong> place trades or touch your money.</p>
+            </div>
+            <span class="app-version">MCP</span>
+          </div>
+
+          <div class="mcp-step">
+            <div class="mcp-step-num">1</div>
+            <div class="mcp-step-body">
+              <div class="mcp-step-title">Copy your secret address (this is like a house key — don’t share it)</div>
+              <div class="mcp-copy-row">
+                <code class="mcp-code" id="mcp-url">https://trade-overlay-rebuilt.pages.dev/mcp?token=25bKe80uPdamcJF3ur_0tXIO5Y4Tbz3IeYK00uf9eVg</code>
+                <button class="app-btn mcp-copy" type="button" data-copy-target="mcp-url">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mcp-apps">
+            <details class="acct-details mcp-app">
+              <summary>Claude (Claude Desktop or claude.ai)</summary>
+              <p class="mcp-how">Open <strong>Settings → Connectors → Add custom connector</strong>. Give it a name like <em>Kalshi</em>. Paste the secret address you copied. Save. Now you can ask Claude “what’s the BTC dip signal?”</p>
+            </details>
+            <details class="acct-details mcp-app">
+              <summary>ChatGPT</summary>
+              <p class="mcp-how">Open <strong>Settings → Apps / Connectors → add an MCP server</strong> (you may need a Plus/Pro plan). Paste the secret address. Then ask ChatGPT to check the market for you.</p>
+            </details>
+            <details class="acct-details mcp-app">
+              <summary>Grok</summary>
+              <p class="mcp-how">Open Grok’s <strong>settings for tools / connections</strong>, add a new MCP server, and paste the secret address. Then ask Grok about the live BTC price or dip.</p>
+            </details>
+            <details class="acct-details mcp-app">
+              <summary>Cursor (for coders)</summary>
+              <p class="mcp-how">Open <strong>Settings → MCP</strong> and add this. It tells Cursor where the helper lives:</p>
+              <div class="mcp-copy-row">
+<pre class="mcp-code mcp-pre" id="mcp-json">{
+  "mcpServers": {
+    "kalshi": {
+      "url": "https://trade-overlay-rebuilt.pages.dev/mcp?token=25bKe80uPdamcJF3ur_0tXIO5Y4Tbz3IeYK00uf9eVg"
+    }
+  }
+}</pre>
+                <button class="app-btn mcp-copy" type="button" data-copy-target="mcp-json">Copy</button>
+              </div>
+            </details>
+          </div>
+
+          <p class="mcp-safe">Safe to use: this connection is read-only. It can read prices and signals, but it cannot buy, sell, or move money. Keep the link private because it’s your key.</p>
+        </div>
         <!-- Overlay app: install + live alerts -->
         <div class="app-card" id="overlay-card">
           <div class="app-head">
@@ -296,7 +355,7 @@
               <h3>Overlay App</h3>
               <p class="app-sub">Install on your phone for a full-screen overlay. Public build covers the free chart; the private build unlocks Scalp + Trade while your access is active.</p>
             </div>
-            <span class="app-version" id="app-version" title="Current web build">v42</span>
+            <span class="app-version" id="app-version" title="Current web build">v44</span>
           </div>
 
           <div class="app-actions">
@@ -469,5 +528,10 @@
   </div>
 </body>
 </html>
+
+
+
+
+
 
 
