@@ -1915,3 +1915,39 @@ body.auth-open { overflow: hidden; }
   .mcp-copy-row { flex-direction: column; align-items: stretch; }
   .mcp-copy { align-self: flex-start; }
 }
+
+
+/* Take-profit control */
+.tp-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+.tp-input {
+  width: 64px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0b0e11;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.tp-note {
+  margin: -6px 0 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+.tp-note code {
+  font-size: 10.5px;
+  color: #eaecef;
+  word-break: break-word;
+}
+@media (max-width: 620px) {
+  .tp-inline { width: 100%; margin-left: 0; }
+}
