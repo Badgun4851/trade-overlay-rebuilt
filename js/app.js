@@ -77,7 +77,6 @@ import { initAuth } from './auth.js?v=5';
   const exitAlert = document.getElementById('exit-alert');
   const exitAlertTitle = document.getElementById('exit-alert-title');
   const exitAlertDetail = document.getElementById('exit-alert-detail');
-  const exitAlertNever = document.getElementById('exit-alert-never');
 
   // Orderbook tab DOM
   const obYesBids = document.getElementById('ob-yes-bids');
@@ -139,8 +138,9 @@ import { initAuth } from './auth.js?v=5';
   let posSide = 'yes';             // 'yes' | 'no'
   let posPeakExit = null;          // best executable exit since entry (profit give-back)
   let exitAlertVisibleUntil = 0;   // banner auto-hide deadline
-  let exitAlertSuppressUntil = 0;  // "Nevermind" silence deadline
+  let exitAlertSuppressUntil = 0;  // silence deadline after a false alarm
   let exitAlertKey = '';           // dedupe key for the current alert type
+  let exitAlertFired = null;       // { key, at, bid, sell } for false-alarm detection
   let exitFlashAt = 0;             // last green flicker
   let exitFlashTimer = null;
 
@@ -1702,7 +1702,8 @@ import { initAuth } from './auth.js?v=5';
   // You type the fill % you actually got, pick the side, and the panel shows
   // net P&L after Kalshi taker fees on BOTH legs. When the position is at risk
   // (stop, reversal, profit give-back, last 4 min) the page flickers green and
-  // a sell banner appears. "Nevermind" flickers red and silences it.
+  // a sell banner appears. If the market recovers instead of dropping, the
+  // alert is cancelled automatically and the page flickers red (false alarm).
   function posMarkPct(ob) {
     if (!ob) return null;
     return posSide === 'yes' ? ob.yesPct() : ob.noPct();
@@ -1734,6 +1735,7 @@ import { initAuth } from './auth.js?v=5';
     exitAlertSuppressUntil = 0;
     exitAlertKey = '';
     exitAlertVisibleUntil = 0;
+    exitAlertFired = null;
     hideExitAlert();
   }
 
@@ -1747,7 +1749,7 @@ import { initAuth } from './auth.js?v=5';
     exitFlashTimer = setTimeout(() => exitFlash.classList.remove('on', 'green', 'red'), 1900);
   }
 
-  function showExitBanner(alert, key) {
+  function showExitBanner(alert, key, exitBid) {
     if (!exitAlert) return;
     const now = Date.now();
     if (now < exitAlertSuppressUntil) return;
@@ -1761,9 +1763,27 @@ import { initAuth } from './auth.js?v=5';
     if (key !== exitAlertKey || now - exitFlashAt > 60000) {
       exitAlertKey = key;
       exitFlashAt = now;
+      exitAlertFired = {
+        key,
+        at: now,
+        bid: Number.isFinite(exitBid) ? exitBid : null,
+        sell: !!alert.sell,
+      };
       flashScreen('green');
       try { navigator.vibrate?.([200, 80, 200]); } catch (_) {}
     }
+  }
+
+  // A sell alert fired but the exit price recovered instead of dropping: this
+  // was a false alarm, so hide it, flicker red and stay quiet for a minute.
+  function markFalseAlarm() {
+    exitAlertFired = null;
+    exitAlertKey = '';
+    exitAlertVisibleUntil = 0;
+    hideExitAlert();
+    flashScreen('red');
+    exitAlertSuppressUntil = Date.now() + 60000;
+    try { navigator.vibrate?.(120); } catch (_) {}
   }
 
   function renderPosition() {
@@ -1776,6 +1796,7 @@ import { initAuth } from './auth.js?v=5';
       posHintEl.className = 'pos-hint';
       posPnlEl.title = '';
       posPeakExit = null;
+      exitAlertFired = null;
       hideExitAlert();
       return;
     }
@@ -1828,27 +1849,27 @@ import { initAuth } from './auth.js?v=5';
     } else if (exitBid <= 20) {
       hint = `Stop zone — cut loss ${net.toFixed(1)}¢/sh`;
       cls = 'bad';
-      alert = { title: 'Cut the loss', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Stop zone hit.` };
+      alert = { title: 'Cut the loss', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Stop zone hit.` };
     } else if (reversalFlow && net <= 0) {
       hint = `Reversal flip — cash ${net.toFixed(1)}¢/sh`;
       cls = 'bad';
-      alert = { title: 'Reversal — sell off', detail: `Model flipped against your ${posSide.toUpperCase()} · ${net.toFixed(1)}¢/sh. Exit before it drops more.` };
+      alert = { title: 'Reversal — sell off', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · ${net.toFixed(1)}¢/sh. Exit before it drops more.` };
     } else if (giveBack && net > 0) {
       hint = `Off the peak — lock +${net.toFixed(1)}¢/sh`;
       cls = 'good';
-      alert = { title: 'Lock the profit', detail: `${posSide.toUpperCase()} fell ${(posPeakExit - exitBid).toFixed(1)}¢ from its peak · still +${net.toFixed(1)}¢/sh.` };
+      alert = { title: 'Lock the profit', sell: true, detail: `${posSide.toUpperCase()} fell ${(posPeakExit - exitBid).toFixed(1)}¢ from its peak · still +${net.toFixed(1)}¢/sh.` };
     } else if (reversalFlow && net > 0) {
       hint = `Reversal warning — lock +${net.toFixed(1)}¢/sh`;
       cls = 'warn';
-      alert = { title: 'Reversal warning', detail: `Model flipped against your ${posSide.toUpperCase()} · +${net.toFixed(1)}¢/sh. Consider cashing.` };
+      alert = { title: 'Reversal warning', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · +${net.toFixed(1)}¢/sh. Consider cashing.` };
     } else if (minutesIn != null && minutesIn >= 3 && minutesIn <= 8 && exitBid <= entry * 0.55) {
       hint = 'Lost 45% — re-check / cash';
       cls = 'bad';
-      alert = { title: 'Bid lost 45%', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% vs entry ${entry.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Cash the remainder.` };
+      alert = { title: 'Bid lost 45%', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% vs entry ${entry.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Cash the remainder.` };
     } else if (lastFour) {
       hint = 'Last 4 min — no new bids, manage exit';
       cls = 'warn';
-      alert = { title: 'Last 4 minutes', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh. No new bids — cash or hold to settle.` };
+      alert = { title: 'Last 4 minutes', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh. No new bids — cash or hold to settle.` };
     } else if (net > 0) {
       hint = `Hold to 90% — now +${net.toFixed(1)}¢/sh (BE ${be.toFixed(1)}%)`;
       cls = 'good';
@@ -1865,8 +1886,20 @@ import { initAuth } from './auth.js?v=5';
 
     // Don't fire an alert while the user is still typing the fill.
     const allowAlert = document.activeElement !== entryPctInput;
+    const alertKey = alert ? `${posSide}:${alert.title}` : '';
+
+    // The sell alert that fired is no longer the active condition and the
+    // exit price has recovered (>= 3¢): flag it as a false alarm.
+    if (exitAlertFired && exitAlertFired.sell &&
+        alertKey !== exitAlertFired.key &&
+        !(alert && alert.sell) &&
+        exitAlertFired.bid != null &&
+        exitBid >= exitAlertFired.bid + 3) {
+      markFalseAlarm();
+    }
+
     if (alert && allowAlert) {
-      showExitBanner(alert, `${posSide}:${alert.title}`);
+      showExitBanner(alert, alertKey, exitBid);
     } else if (!alert && now > exitAlertVisibleUntil) {
       if (exitAlertKey) exitAlertKey = '';
       hideExitAlert();
@@ -1913,16 +1946,6 @@ import { initAuth } from './auth.js?v=5';
       renderPosition();
     });
   });
-
-  if (exitAlertNever) {
-    exitAlertNever.addEventListener('click', () => {
-      hideExitAlert();
-      flashScreen('red');
-      exitAlertSuppressUntil = Date.now() + 60000;
-      exitAlertKey = '';
-      try { navigator.vibrate?.(120); } catch (_) {}
-    });
-  }
 
   renderPosition();
 
