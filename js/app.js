@@ -12,8 +12,8 @@
 } from './kalshi.js?v=9';
 import { scalpEngine } from './scalper.js?v=7';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
-import { onQuote } from './bot.js?v=1';
-import { onLiveQuote } from './live.js?v=1';
+import { onQuote } from './bot.js?v=2';
+import { onLiveQuote } from './live.js?v=2';
 import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
@@ -145,9 +145,20 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   let lastMissUntil = 0;
   let pairState = 'none'; // none | watch | collide | split
 
+  // 3 wrong predictions in the same 15m window => pause scalping for 5s, then retry.
+  let predWrongThisWindow = 0;
+  let predWrongWindowTicker = null;
+  let scalpCooldownUntil = 0;
+
   // Position calculator + sell alert (fed by the "My entry" input)
   const POS_KEY = 'kalshi_position_v1';
-  const takerFeeCents = (p) => 7 * (p / 100) * (1 - p / 100);
+  // Kalshi fee schedule (cents): ceil(0.07 * shares * P * (1-P)) with P in dollars.
+  // Equivalent cent form: ceil(7 * shares * pPct/100 * (1-pPct/100)).
+  const takerFeeCents = (pPct, shares = 1) => {
+    const P = Math.max(0, Math.min(100, Number(pPct) || 0)) / 100;
+    const n = Math.max(1, Math.floor(Number(shares) || 1));
+    return Math.ceil(0.07 * n * P * (1 - P) * 100);
+  };
   let posEntry = null;             // your fill price in %
   let posSide = 'yes';             // 'yes' | 'no'
   let posPeakExit = null;          // best executable exit since entry (profit give-back)
@@ -624,6 +635,20 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     savePredModel();
   }
 
+
+  function maybeTripScalpCooldown() {
+    const winTicker = windowInfo && windowInfo.ticker ? windowInfo.ticker : null;
+    if (predWrongWindowTicker !== winTicker) {
+      predWrongWindowTicker = winTicker;
+      predWrongThisWindow = 0;
+    }
+    predWrongThisWindow += 1;
+    if (predWrongThisWindow >= 3 && Date.now() >= scalpCooldownUntil) {
+      scalpCooldownUntil = Date.now() + 5000;
+      const el = document.getElementById('bot-status');
+      if (el) el.textContent = 'Paper bot: cooldown 5s (3 wrong predictions this window) — retrying…';
+    }
+  }
   function recordOutcome(series, snap, hit, movePct, manual) {
     const pUp = snap.pUp;
     const vote = pUp >= 0.5;              // boolean vote: true = spike, false = drop
@@ -654,6 +679,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       manual: !!manual,
     });
     predModel.log = predModel.log.slice(0, PRED_LOG_MAX);
+    if (hit === false) maybeTripScalpCooldown();
     if (hit != null) trackDaily(series, pct, hit, paper);
     if (hit === false) lastMissUntil = Date.now() + 5000;
   }
@@ -1641,12 +1667,28 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       predTick();
 
       if (windowInfo) {
-        onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
-        onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
-        const signal = scalpEngine.tick(ob, windowInfo);
-        if (signal) {
-          showScalpBanner(signal);
-          renderScalpList();
+        // Reset the per-window wrong-prediction counter when the 15m ticker rolls.
+        if (predWrongWindowTicker !== windowInfo.ticker) {
+          predWrongWindowTicker = windowInfo.ticker;
+          predWrongThisWindow = 0;
+        }
+
+        onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil });
+
+        const inCooldown = Date.now() < scalpCooldownUntil;
+        if (inCooldown) {
+          const left = Math.max(1, Math.ceil((scalpCooldownUntil - Date.now()) / 1000));
+          const el = document.getElementById('bot-status');
+          if (el && !/holding/.test(el.textContent || '')) {
+            el.textContent = `Paper bot: cooldown ${left}s (3 wrong predictions) — retrying…`;
+          }
+        } else {
+          onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
+          const signal = scalpEngine.tick(ob, windowInfo);
+          if (signal) {
+            showScalpBanner(signal);
+            renderScalpList();
+          }
         }
       }
 
@@ -2594,6 +2636,13 @@ window.addEventListener('beforeinstallprompt', (e) => {
     .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored â€” upload it again.', 'bad'); });
 
 })();
+
+
+
+
+
+
+
 
 
 
