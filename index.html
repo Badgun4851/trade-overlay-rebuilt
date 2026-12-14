@@ -10,9 +10,35 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=25" />
+  <link rel="stylesheet" href="css/styles.css?v=30" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=44"></script>
+  <script type="module" src="js/app.js?v=50"></script>
+  <script>
+    (function () {
+      var KEY = "kalshi_active_rule_v1";
+      function syncRule() {
+        var sel = document.getElementById("rule-select");
+        var status = document.getElementById("rule-status");
+        var rule = "scalp";
+        try { var s = localStorage.getItem(KEY); if (s === "trade" || s === "scalp") rule = s; } catch (_) {}
+        if (sel && sel.value !== rule) sel.value = rule;
+        if (status) status.textContent = rule === "trade"
+          ? "Rule: Trade rule (active) - settlement read from first 3 candles + resting orders"
+          : "Rule: Scalp rule (active) - dip/scalp signals";
+      }
+      function setRule(v) {
+        var rule = (v === "trade") ? "trade" : "scalp";
+        try { localStorage.setItem(KEY, rule); } catch (_) {}
+        syncRule();
+      }
+      document.addEventListener("change", function (e) {
+        var t = e.target;
+        if (t && t.id === "rule-select") setRule(t.value);
+      });
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", syncRule); else syncRule();
+      window.__setRule = setRule;
+    })();
+  </script>
   <style>
     .rest { padding: 6px 12px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; border-top: 1px solid var(--border); }
     .rest-row { display: flex; justify-content: space-between; gap: 8px; }
@@ -30,6 +56,13 @@
     <nav class="tab-nav">
       <button class="tab-btn active" data-tab="chart">Chart</button>
       <button class="tab-btn" data-tab="scalp">Scalp + Trade</button>
+      <div class="rule-select-wrap" title="Pick one rule. Only one can be active at a time.">
+        <label class="rule-label" for="rule-select">Rule</label>
+        <select id="rule-select" class="rule-select">
+          <option value="scalp">Scalp rule</option>
+          <option value="trade">Trade rule</option>
+        </select>
+      </div>
     </nav>
 
     <!-- ==================== CHART TAB ==================== -->
@@ -121,6 +154,7 @@
         <div id="pair-gap" class="win-gap">Gap: —</div>
         <div id="watch15" class="win-gap">Next 15s: waiting</div>
         <div id="hold15" class="win-gap">Hold: waiting</div>
+        <div id="rule-status" class="win-gap rule-status">Rule: Scalp rule (active)</div>
         <div id="bot-status" class="win-gap">Paper bot: waiting</div>
         <div class="win-pred">
           <span id="pred-stats" class="win-pred-score">Pred: —</span>
@@ -355,7 +389,7 @@
               <h3>Overlay App</h3>
               <p class="app-sub">Install on your phone for a full-screen overlay. Public build covers the free chart; the private build unlocks Scalp + Trade while your access is active.</p>
             </div>
-            <span class="app-version" id="app-version" title="Current web build">v44</span>
+            <span class="app-version" id="app-version" title="Current web build">v50</span>
           </div>
 
           <div class="app-actions">
@@ -528,6 +562,17 @@
   </div>
 </body>
 </html>
+
+
+
+
+
+
+
+
+
+
+
 
 
 
