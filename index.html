@@ -10,9 +10,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=21" />
+  <link rel="stylesheet" href="css/styles.css?v=22" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=40"></script>
+  <script type="module" src="js/app.js?v=41"></script>
   <style>
     .rest { padding: 6px 12px; font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; border-top: 1px solid var(--border); }
     .rest-row { display: flex; justify-content: space-between; gap: 8px; }
@@ -286,6 +286,48 @@
           <div id="pred-summary" class="pred-summary"></div>
           <div id="pred-log" class="pred-log">
             <div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>
+          </div>
+        </div>
+
+        <!-- Overlay app: install + live alerts -->
+        <div class="app-card" id="overlay-card">
+          <div class="app-head">
+            <div>
+              <h3>Overlay App</h3>
+              <p class="app-sub">Install on your phone for a full-screen overlay. Public build covers the free chart; the private build unlocks Scalp + Trade while your access is active.</p>
+            </div>
+            <span class="app-version" id="app-version" title="Current web build">v41</span>
+          </div>
+
+          <div class="app-actions">
+            <button class="app-btn primary" id="install-public" type="button">⤓ Install public overlay</button>
+            <button class="app-btn" id="install-private" type="button">🔒 Private overlay</button>
+            <button class="app-btn ghost" id="app-update" type="button">↻ Check for update</button>
+          </div>
+          <div class="app-install-status" id="app-install-status">Install from the browser menu: “Install app” or “Add to Home Screen”. iPhone: Share → Add to Home Screen.</div>
+
+          <div class="app-row">
+            <div class="app-toggle-group">
+              <label class="toggle">
+                <input type="checkbox" id="overlay-enabled" checked />
+                <span class="toggle-slider"></span>
+              </label>
+              <span class="toggle-label">Overlay alerts</span>
+            </div>
+            <div class="app-live on" id="app-live">
+              <span class="app-live-dot" aria-hidden="true"></span>
+              <span id="app-live-text">Live alerts on · listening</span>
+            </div>
+          </div>
+
+          <div class="app-row app-row-ticker">
+            <label class="app-label" for="overlay-ticker">Default ticker</label>
+            <select id="overlay-ticker" class="app-select">
+              <option value="BTC" selected>BTC · Bitcoin</option>
+              <option value="ETH">ETH · Ethereum</option>
+              <option value="SOL">SOL · Solana</option>
+            </select>
+            <span class="app-ticker-note" id="app-ticker-note">Alerts follow BTC 15m.</span>
           </div>
         </div>
       </div>
