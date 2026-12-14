@@ -182,6 +182,77 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (savedOverlay && TICKER_SERIES[savedOverlay.ticker]) overlayTicker = savedOverlay.ticker;
   } catch (_) {}
 
+  // Rule switch (global, one active at a time)
+  const RULE_KEY = 'kalshi_active_rule_v1';
+  let activeRule = 'scalp'; // 'scalp' | 'trade'
+  try {
+    const savedRule = localStorage.getItem(RULE_KEY);
+    if (savedRule === 'trade' || savedRule === 'scalp') activeRule = savedRule;
+  } catch (_) {}
+
+  function getActiveRule() {
+    try {
+      const saved = localStorage.getItem(RULE_KEY);
+      if (saved === 'trade' || saved === 'scalp') activeRule = saved;
+    } catch (_) {}
+    return activeRule === 'trade' ? 'trade' : 'scalp';
+  }
+  function setActiveRule(next) {
+    activeRule = (next === 'trade') ? 'trade' : 'scalp';
+    try { localStorage.setItem(RULE_KEY, activeRule); } catch (_) {}
+    const sel = document.getElementById('rule-select');
+    if (sel && sel.value !== activeRule) sel.value = activeRule;
+    syncRuleUi();
+  }
+  function syncRuleUi() {
+    const rule = getActiveRule();
+    const sel = document.getElementById('rule-select');
+    if (sel && sel.value !== rule) sel.value = rule;
+    const st = document.getElementById('rule-status');
+    if (st) {
+      st.textContent = rule === 'trade'
+        ? 'Rule: Trade rule (active) - settlement read from first 3 candles + resting orders'
+        : 'Rule: Scalp rule (active) - dip/scalp signals';
+    }
+  }
+
+  function firstWindowCandles() {
+    if (!windowInfo || !isFinite(windowInfo.startMs)) return [];
+    const startMin = Math.floor(windowInfo.startMs / 60000) * 60;
+    return (yesCandles || [])
+      .filter(c => c && isFinite(c.time) && c.time >= startMin && c.time < startMin + 15 * 60)
+      .sort((a,b) => a.time - b.time)
+      .slice(0, 3);
+  }
+
+  function tradeRuleDecision(ob) {
+    const candles = firstWindowCandles();
+    const have = candles.length;
+    const need = 3;
+    let up = 0, down = 0, flat = 0;
+    candles.forEach(c => {
+      if (c.close > c.open) up++; else if (c.close < c.open) down++; else flat++;
+    });
+    const momentum = have >= 2 ? (candles[have-1].close - candles[0].open) : 0;
+    const bids = (ob && ob.yesBids || []).slice(0,5).reduce((s,l)=>s + (Number(l.size)||0), 0);
+    const asks = (ob && ob.noBids || []).slice(0,5).reduce((s,l)=>s + (Number(l.size)||0), 0); // NO bids = YES asks
+    const total = bids + asks;
+    const bidPct = total > 0 ? bids / total : 0.5;
+    const bookScore = (bidPct - 0.5) * 2; // -1..1
+    const candleScore = (up - down) + Math.max(-2, Math.min(2, momentum / 2));
+    const score = candleScore + bookScore;
+    let side = 'WAIT';
+    let reason = `waiting for first 3 candles (${have}/${need})`;
+    if (have >= 3) {
+      if (score >= 1.2) { side = 'YES'; reason = `first 3 candles + resting orders lean YES (up ${up}/3, book ${(bidPct*100).toFixed(0)}% YES)`; }
+      else if (score <= -1.2) { side = 'NO'; reason = `first 3 candles + resting orders lean NO (down ${down}/3, book ${(bidPct*100).toFixed(0)}% YES)`; }
+      else { side = 'NEUTRAL'; reason = `mixed signal after 3 candles (up ${up}/3, book ${(bidPct*100).toFixed(0)}% YES)`; }
+    } else if (have > 0) {
+      reason = `reading first 3 candles (${have}/3) · up ${up} down ${down} · book ${(bidPct*100).toFixed(0)}% YES`;
+    }
+    return { side, reason, have, need, up, down, bidPct, score, momentum };
+  }
+
   // Chart history (survives refresh) + line/candlestick mode
   const HIST_KEY = 'kalshi_chart_hist_v1';
   const MODE_KEY = 'kalshi_chart_mode_v1';
@@ -1673,16 +1744,30 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           predWrongThisWindow = 0;
         }
 
-        onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil });
+        const rule = getActiveRule();
+        const trade = (rule === 'trade') ? tradeRuleDecision(ob) : null;
+        const ruleEl = document.getElementById('rule-status');
+        if (ruleEl) {
+          if (rule === 'trade') ruleEl.textContent = `Rule: Trade rule (active) - ${trade.reason}`;
+          else ruleEl.textContent = 'Rule: Scalp rule (active) - dip/scalp signals';
+        }
 
         const inCooldown = Date.now() < scalpCooldownUntil;
-        if (inCooldown) {
+        if (rule === 'trade') {
+          // Trade rule: predict settlement from first 3 candles + resting orders.
+          // Scalp entries are paused while this rule is active.
+          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}` });
+        } else {
+          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil });
+        }
+
+        if (rule === 'scalp' && inCooldown) {
           const left = Math.max(1, Math.ceil((scalpCooldownUntil - Date.now()) / 1000));
           const el = document.getElementById('bot-status');
           if (el && !/holding/.test(el.textContent || '')) {
-            el.textContent = `Paper bot: cooldown ${left}s (3 wrong predictions) — retrying…`;
+            el.textContent = `Paper bot: cooldown ${left}s (3 wrong predictions) - retrying.`;
           }
-        } else {
+        } else if (rule === 'scalp') {
           onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
           const signal = scalpEngine.tick(ob, windowInfo);
           if (signal) {
@@ -2222,6 +2307,23 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
   syncOverlayUi();
 
+  // Rule selector (top nav). Only one rule can be active at a time.
+  const ruleSelectEl = document.getElementById('rule-select');
+  const applyRuleFromSelect = () => {
+    const sel = document.getElementById('rule-select');
+    if (sel) setActiveRule(sel.value);
+  };
+  if (ruleSelectEl) {
+    ruleSelectEl.value = getActiveRule();
+    ruleSelectEl.addEventListener('change', applyRuleFromSelect);
+    ruleSelectEl.addEventListener('input', applyRuleFromSelect);
+  }
+  document.addEventListener('change', (e) => {
+    const sel = e.target && e.target.closest ? e.target.closest('#rule-select') : null;
+    if (sel) setActiveRule(sel.value);
+  });
+  syncRuleUi();; } catch (_) {}
+
   function renderScalpList() {
     const sigs = scalpEngine.getSignals();
     if (sigs.length === 0) {
@@ -2636,6 +2738,13 @@ window.addEventListener('beforeinstallprompt', (e) => {
     .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored â€” upload it again.', 'bad'); });
 
 })();
+
+
+
+
+
+
+
 
 
 
