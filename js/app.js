@@ -12,7 +12,7 @@ import {
 } from './kalshi.js?v=8';
 import { scalpEngine } from './scalper.js?v=7';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
-import { initAuth } from './auth.js?v=5';
+import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
  * Kalshi Scalp Overlay — main application.
@@ -90,6 +90,18 @@ import { initAuth } from './auth.js?v=5';
   const scalpList = document.getElementById('scalp-list');
   const scalpEnabledInput = document.getElementById('scalp-enabled');
 
+  // Overlay app card DOM (bottom of Scalp + Trade)
+  const overlayEnabledInput = document.getElementById('overlay-enabled');
+  const overlayTickerSelect = document.getElementById('overlay-ticker');
+  const overlayTickerNote = document.getElementById('app-ticker-note');
+  const appVersionEl = document.getElementById('app-version');
+  const appLiveEl = document.getElementById('app-live');
+  const appLiveText = document.getElementById('app-live-text');
+  const installPublicBtn = document.getElementById('install-public');
+  const installPrivateBtn = document.getElementById('install-private');
+  const appUpdateBtn = document.getElementById('app-update');
+  const appInstallStatus = document.getElementById('app-install-status');
+
   // Trading panel DOM (scalp tab)
   const keyIdInput = document.getElementById('key-id');
   const keyFileInput = document.getElementById('key-file');
@@ -143,6 +155,18 @@ import { initAuth } from './auth.js?v=5';
   let exitAlertFired = null;       // { key, at, bid, sell } for false-alarm detection
   let exitFlashAt = 0;             // last green flicker
   let exitFlashTimer = null;
+
+  // Overlay app card: alert gating, default crypto ticker, PWA install
+  const OVERLAY_KEY = 'kalshi_overlay_v1';
+  const TICKER_SERIES = { BTC: 'KXBTC15M', ETH: 'KXETH15M', SOL: 'KXSOL15M' };
+  let overlayEnabled = true;
+  let overlayTicker = 'BTC';
+  let installPromptEvent = null;
+  try {
+    const savedOverlay = JSON.parse(localStorage.getItem(OVERLAY_KEY) || 'null');
+    if (savedOverlay && typeof savedOverlay.enabled === 'boolean') overlayEnabled = savedOverlay.enabled;
+    if (savedOverlay && TICKER_SERIES[savedOverlay.ticker]) overlayTicker = savedOverlay.ticker;
+  } catch (_) {}
 
   // Chart history (survives refresh) + line/candlestick mode
   const HIST_KEY = 'kalshi_chart_hist_v1';
@@ -1740,7 +1764,7 @@ import { initAuth } from './auth.js?v=5';
   }
 
   function flashScreen(color) {
-    if (!exitFlash) return;
+    if (!exitFlash || !overlayEnabled) return;
     exitFlash.classList.remove('on', 'green', 'red');
     // Restart the CSS animation even if the same colour fires twice.
     void exitFlash.offsetWidth;
@@ -1750,7 +1774,7 @@ import { initAuth } from './auth.js?v=5';
   }
 
   function showExitBanner(alert, key, exitBid) {
-    if (!exitAlert) return;
+    if (!exitAlert || !overlayEnabled) return;
     const now = Date.now();
     if (now < exitAlertSuppressUntil) return;
 
@@ -1770,7 +1794,8 @@ import { initAuth } from './auth.js?v=5';
         sell: !!alert.sell,
       };
       flashScreen('green');
-      try { navigator.vibrate?.([200, 80, 200]); } catch (_) {}
+      noteAlertFired('Alert fired · ' + clockNow());
+      try { if (overlayEnabled) navigator.vibrate?.([200, 80, 200]); } catch (_) {}
     }
   }
 
@@ -1782,8 +1807,9 @@ import { initAuth } from './auth.js?v=5';
     exitAlertVisibleUntil = 0;
     hideExitAlert();
     flashScreen('red');
+    noteAlertFired('False alarm cleared · ' + clockNow());
     exitAlertSuppressUntil = Date.now() + 60000;
-    try { navigator.vibrate?.(120); } catch (_) {}
+    try { if (overlayEnabled) navigator.vibrate?.(120); } catch (_) {}
   }
 
   function renderPosition() {
@@ -1951,14 +1977,169 @@ import { initAuth } from './auth.js?v=5';
 
   // ========== Scalp signals ==========
   function showScalpBanner(signal) {
+    if (!overlayEnabled) return;
     scalpBanner.classList.remove('hidden');
     scalpTitle.textContent = signal.type + ' Signal';
     scalpDetail.textContent = `YES hit ${signal.entryPct}% at ${signal.minutesIntoWindow}min into window — double dip zone`;
+    noteAlertFired('Scalp alert · ' + clockNow());
   }
 
   scalpDismiss.addEventListener('click', () => {
     scalpBanner.classList.add('hidden');
   });
+
+  // ========== Overlay app card (bottom of Scalp + Trade) ==========
+  function clockNow() {
+    const d = new Date();
+    return d.toTimeString().slice(0, 8);
+  }
+
+  function saveOverlaySettings() {
+    try {
+      localStorage.setItem(OVERLAY_KEY, JSON.stringify({ enabled: overlayEnabled, ticker: overlayTicker }));
+    } catch (_) {}
+  }
+
+  function setLiveStatus(text, state) {
+    if (appLiveText && text) appLiveText.textContent = text;
+    if (!appLiveEl) return;
+    appLiveEl.classList.toggle('on', state === 'on');
+    appLiveEl.classList.toggle('off', state === 'off');
+    appLiveEl.classList.toggle('fired', state === 'fired');
+  }
+
+  function noteAlertFired(text) {
+    if (!overlayEnabled) return;
+    setLiveStatus(text, 'fired');
+  }
+
+  function syncOverlayUi() {
+    if (overlayEnabledInput) overlayEnabledInput.checked = overlayEnabled;
+    if (overlayTickerSelect) overlayTickerSelect.value = overlayTicker;
+    if (overlayTickerNote) overlayTickerNote.textContent = `Alerts follow ${overlayTicker} 15m.`;
+    setLiveStatus(
+      overlayEnabled ? 'Live alerts on · listening' : 'Overlay alerts paused',
+      overlayEnabled ? 'on' : 'off'
+    );
+  }
+
+  // Keep the card's ticker in step when the chart symbol is switched.
+  function syncTickerSelect() {
+    const found = Object.keys(TICKER_SERIES).find((k) => TICKER_SERIES[k] === currentSeries);
+    if (!found || found === overlayTicker) return;
+    overlayTicker = found;
+    if (overlayTickerSelect) overlayTickerSelect.value = found;
+    if (overlayTickerNote) overlayTickerNote.textContent = `Alerts follow ${found} 15m.`;
+    saveOverlaySettings();
+  }
+
+  function setInstallStatus(text) {
+    if (appInstallStatus) appInstallStatus.textContent = text;
+  }
+
+  function isStandalone() {
+    try {
+      return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function promptInstall(which) {
+    if (isStandalone()) {
+      setInstallStatus('Already installed — open it from your home screen.');
+      return;
+    }
+    if (which === 'private' && !authApi.hasAccess()) {
+      setInstallStatus('Sign in with active access to install the private overlay.');
+      authApi.open();
+      return;
+    }
+    if (installPromptEvent) {
+      const ev = installPromptEvent;
+      installPromptEvent = null;
+      try { ev.prompt(); } catch (_) {}
+      try {
+        const choice = await ev.userChoice;
+        setInstallStatus(choice && choice.outcome === 'accepted'
+          ? `${which === 'private' ? 'Private' : 'Public'} overlay installed.`
+          : 'Install dismissed — use the browser menu any time.');
+      } catch (_) {
+        setInstallStatus('Use your browser menu → “Install app”.');
+      }
+      return;
+    }
+    setInstallStatus('Use the browser menu → “Install app” / “Add to Home Screen”. iPhone: Share → Add to Home Screen.');
+  }
+
+  if (appVersionEl) {
+    try {
+      const v = new URL(import.meta.url).searchParams.get('v');
+      if (v) appVersionEl.textContent = 'v' + v;
+    } catch (_) {}
+  }
+
+  if (installPublicBtn) installPublicBtn.addEventListener('click', () => promptInstall('public'));
+  if (installPrivateBtn) installPrivateBtn.addEventListener('click', () => promptInstall('private'));
+  if (appUpdateBtn) {
+    appUpdateBtn.addEventListener('click', async () => {
+      appUpdateBtn.disabled = true;
+      setInstallStatus('Checking for a newer build…');
+      try {
+        const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+        if (reg) await reg.update();
+      } catch (_) {}
+      location.reload();
+    });
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installPromptEvent = e;
+  });
+  window.addEventListener('appinstalled', () => {
+    installPromptEvent = null;
+    setInstallStatus('Overlay installed — launch it from your home screen.');
+  });
+
+  if (overlayEnabledInput) {
+    overlayEnabledInput.addEventListener('change', () => {
+      overlayEnabled = overlayEnabledInput.checked;
+      exitAlertKey = '';
+      if (!overlayEnabled) hideExitAlert();
+      saveOverlaySettings();
+      syncOverlayUi();
+      renderPosition();
+    });
+  }
+
+  if (overlayTickerSelect) {
+    overlayTickerSelect.addEventListener('change', () => {
+      const next = overlayTickerSelect.value;
+      if (!TICKER_SERIES[next]) return;
+      overlayTicker = next;
+      saveOverlaySettings();
+      syncOverlayUi();
+      const item = document.querySelector(`.dropdown-item[data-series="${TICKER_SERIES[next]}"]`);
+      if (item && TICKER_SERIES[next] !== currentSeries) item.click();
+    });
+  }
+
+  try {
+    authApi.onAccess((granted) => {
+      if (installPrivateBtn) {
+        installPrivateBtn.textContent = granted ? '🔓 Private overlay — install' : '🔒 Private overlay';
+      }
+    });
+  } catch (_) {}
+
+  // Honour the saved default ticker on load (before the chart is created).
+  if (TICKER_SERIES[overlayTicker] && TICKER_SERIES[overlayTicker] !== currentSeries) {
+    currentSeries = TICKER_SERIES[overlayTicker];
+    if (currentSymbolEl) currentSymbolEl.textContent = currentSeries.slice(2, 5) + ' 15m';
+  }
+
+  syncOverlayUi();
 
   function renderScalpList() {
     const sigs = scalpEngine.getSignals();
@@ -2327,6 +2508,7 @@ import { initAuth } from './auth.js?v=5';
     saveHist(true);
     currentSeries = item.dataset.series;
     currentSymbolEl.textContent = currentSeries.slice(2, 5) + ' 15m';
+    syncTickerSelect();
     yesPrices = [];
     noPrices = [];
     binancePrices = [];
