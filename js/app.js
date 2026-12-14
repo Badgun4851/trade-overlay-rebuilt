@@ -1,4 +1,4 @@
-import {
+﻿import {
   fetchOpenMarkets,
   fetchOrderbook,
   fetchCandlesticks,
@@ -9,21 +9,23 @@ import {
   getTradingKeyInfo,
   keyIdFromFilename,
   verifyTradingKey,
-} from './kalshi.js?v=8';
+} from './kalshi.js?v=9';
 import { scalpEngine } from './scalper.js?v=7';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
+import { onQuote } from './bot.js?v=1';
+import { onLiveQuote } from './live.js?v=1';
 import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
- * Kalshi Scalp Overlay — main application.
+ * Kalshi Scalp Overlay â€” main application.
  *
  * Kalshi = main scalping signal (YES% line chart, dip alerts, orderbook)
  * Coinbase = live reference price (WebSocket, shown alongside on chart)
  *
  * Tabs:
- *   Chart    — YES% line chart + Coinbase price reference + scalp dip alerts
- *   Orderbook — live YES/NO bid/ask ladder from Kalshi
- *   Scalp    — signal log with multipliers, P&L tracking, and order placement
+ *   Chart    â€” YES% line chart + Coinbase price reference + scalp dip alerts
+ *   Orderbook â€” live YES/NO bid/ask ladder from Kalshi
+ *   Scalp    â€” signal log with multipliers, P&L tracking, and order placement
  */
 
 (function () {
@@ -314,11 +316,11 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (!el) return;
     const reviewed = predModel.modelReviewedAt
       ? ' Reviewed model applied ' + new Date(predModel.modelReviewedAt).toLocaleString() +
-        (predModel.modelNote ? ' — ' + predModel.modelNote : '') + '.'
+        (predModel.modelNote ? ' â€” ' + predModel.modelNote : '') + '.'
       : '';
     if (predModel.lastSyncAt) {
       el.textContent = 'Review feed: ' + new Date(predModel.lastSyncAt).toLocaleTimeString() +
-        (predModel.modelReviewedAt ? ' ✓' : '');
+        (predModel.modelReviewedAt ? ' âœ“' : '');
       el.className = 'pred-sync good';
       el.title = 'Calls sync to the private feed that Claude Desktop reads for the daily review.' + reviewed;
     } else {
@@ -683,7 +685,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     syncJournal();
   }
 
-  // Manual correction: "that call was wrong" — stronger gradient step.
+  // Manual correction: "that call was wrong" â€” stronger gradient step.
   function logManualMiss() {
     if (predUp == null) return;
     const series = currentSeries;
@@ -730,14 +732,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (!predStatsEl) return;
     const c = predCounts();
     if (!c.total) {
-      predStatsEl.textContent = 'Pred: —';
+      predStatsEl.textContent = 'Pred: â€”';
       predStatsEl.className = 'win-pred-score';
       return;
     }
-    predStatsEl.textContent = `Pred: ${c.rate}% · ${c.hits}/${c.total}`;
+    predStatsEl.textContent = `Pred: ${c.rate}% Â· ${c.hits}/${c.total}`;
     predStatsEl.className = 'win-pred-score ' + (c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid');
     const w = modelWeights(currentSeries);
-    predStatsEl.title = `${c.hits} correct · ${c.miss} wrong over ${c.total} scored calls. Per-series 3-signal model: order flow ${w.w1.toFixed(2)}, YES momentum ${w.w2.toFixed(2)}, spot momentum ${w.w3.toFixed(2)} (${w.n} online updates). Wrong calls retrain it harder; the nightly Claude review can also write weights back. Click ↺ wrong to force-correct one manually.`;
+    predStatsEl.title = `${c.hits} correct Â· ${c.miss} wrong over ${c.total} scored calls. Per-series 3-signal model: order flow ${w.w1.toFixed(2)}, YES momentum ${w.w2.toFixed(2)}, spot momentum ${w.w3.toFixed(2)} (${w.n} online updates). Wrong calls retrain it harder; the nightly Claude review can also write weights back. Click â†º wrong to force-correct one manually.`;
   }
 
   function renderPredSummary() {
@@ -749,8 +751,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     }
     predSummaryEl.innerHTML = `
       <span class="pred-chip">${c.total} calls</span>
-      <span class="pred-chip good">✓ ${c.hits} correct</span>
-      <span class="pred-chip bad">✗ ${c.miss} wrong</span>
+      <span class="pred-chip good">âœ“ ${c.hits} correct</span>
+      <span class="pred-chip bad">âœ— ${c.miss} wrong</span>
       <span class="pred-chip ${c.rate >= 60 ? 'good' : c.rate < 45 ? 'bad' : 'mid'}">${c.rate}% hit rate</span>
       <span class="pred-chip" title="One online ensemble per series, with three signals: order-book imbalance, YES% momentum and spot momentum.">3-signal model</span>
     `;
@@ -761,23 +763,23 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     renderPredSummary();
     const rows = predModel.log.slice(0, 12);
     if (!rows.length) {
-      predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>';
+      predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet â€” each prediction is checked 30s later.</div>';
       return;
     }
     predLogEl.innerHTML = rows.map(r => {
       const time = new Date(r.t).toLocaleTimeString();
-      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong ↻' : '—';
+      const result = r.hit === true ? 'âœ“ correct' : r.hit === false ? 'âœ— wrong â†»' : 'â€”';
       const move = r.movePct != null
         ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
-        : (r.manual ? 'manual' : '—');
+        : (r.manual ? 'manual' : 'â€”');
       const start = r.start != null ? r.start : r.pct;
       const vote = typeof r.vote === 'boolean' ? r.vote : (r.dir ? r.dir === 'spike' : null);
-      const voteLabel = vote == null ? '—' : vote ? 'TRUE' : 'FALSE';
+      const voteLabel = vote == null ? 'â€”' : vote ? 'TRUE' : 'FALSE';
       const voteCls = vote == null ? 'none' : vote ? 'true' : 'false';
       return `
-        <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}"${r.hit === false ? ' title="Wrong call — this retrained the series model"' : ''}>
+        <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}"${r.hit === false ? ' title="Wrong call â€” this retrained the series model"' : ''}>
           <span class="pred-time">${time}</span>
-          <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir}</span>
+          <span class="pred-call" title="Starting vote when the call was made">ðŸ’¡ ${start}% ${r.dir}</span>
           <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
           <span class="pred-move">${move}</span>
           <span class="pred-res">${result}</span>
@@ -841,7 +843,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       visible: chartMode === 'line',
     });
 
-    // YES % candlesticks (right scale, 0-100) — one bar per minute. Palette
+    // YES % candlesticks (right scale, 0-100) â€” one bar per minute. Palette
     // matches the glimmer-dime chart: Binance green up, red down, visible
     // borders and wicks plus gold high/low linings.
     candlesSeries = chart.addCandlestickSeries({
@@ -863,7 +865,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       visible: chartMode === 'candles',
     });
 
-    // Glimmer-style linings: gold H/L markers on the live candle…
+    // Glimmer-style linings: gold H/L markers on the live candleâ€¦
     candleHighLine = candlesSeries.createPriceLine({
       price: 0,
       color: 'rgba(240, 185, 11, 0.85)',
@@ -881,7 +883,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       title: 'L',
     });
 
-    // …and continuous red lines that trace every candle's high and low.
+    // â€¦and continuous red lines that trace every candle's high and low.
     candleHighSeries = chart.addLineSeries({
       color: '#ff3b30',
       lineWidth: 2,
@@ -916,7 +918,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       visible: true,
     });
 
-    // Kalshi settlement target (left scale, asset price) — dashed yellow,
+    // Kalshi settlement target (left scale, asset price) â€” dashed yellow,
     // shown in both candle and line modes.
     targetLine = chart.addLineSeries({
       color: '#f0b90b',
@@ -1138,7 +1140,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     const np = ob.noPct();
     if (yp == null || np == null) {
       el.classList.add('hidden');
-      if (pairGapEl) { pairGapEl.textContent = 'Gap: —'; pairGapEl.className = 'win-gap'; }
+      if (pairGapEl) { pairGapEl.textContent = 'Gap: â€”'; pairGapEl.className = 'win-gap'; }
       return;
     }
 
@@ -1156,16 +1158,16 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     else pairState = 'none';
 
     if (pairGapEl) {
-      pairGapEl.textContent = `Gap: ${gap.toFixed(1)} pts · ${isFinite(ratio) ? ratio.toFixed(2) : '∞'}×`;
+      pairGapEl.textContent = `Gap: ${gap.toFixed(1)} pts Â· ${isFinite(ratio) ? ratio.toFixed(2) : 'âˆž'}Ã—`;
       pairGapEl.className = 'win-gap ' + (pairState === 'collide' ? 'near' : pairState === 'split' ? 'wide' : '');
-      pairGapEl.title = 'YES/NO distance. "Near cross" = gap ≤ 8 pts; "wide" = one side is ≥ 1.5× the other (60/40).';
+      pairGapEl.title = 'YES/NO distance. "Near cross" = gap â‰¤ 8 pts; "wide" = one side is â‰¥ 1.5Ã— the other (60/40).';
     }
 
     if (pairState === 'none') { el.classList.add('hidden'); return; }
 
     el.textContent = pairState === 'collide'
-      ? `⚡ ${Math.round(hi)}/${Math.round(lo)} · near cross`
-      : `${pairState === 'split' ? '↔' : '→'} ${Math.round(hi)}/${Math.round(lo)} · ${ratio.toFixed(2)}×`;
+      ? `âš¡ ${Math.round(hi)}/${Math.round(lo)} Â· near cross`
+      : `${pairState === 'split' ? 'â†”' : 'â†’'} ${Math.round(hi)}/${Math.round(lo)} Â· ${ratio.toFixed(2)}Ã—`;
     el.className = 'pair-alert ' + pairState;
 
     let y = null;
@@ -1232,7 +1234,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     const yesPct = ob.yesPct();
     if (yesPct != null && yesPct >= 25 && yesPct <= 30) el.classList.add('dip');
     if (Date.now() < lastMissUntil) el.classList.add('miss');
-    el.title = `${pct}% ${up ? 'spike' : 'drop'} · top-5 flow ${Math.round(imbalance * 100)}% · YES 60s ${features.yesMom >= 0 ? '+' : ''}${features.yesMom.toFixed(2)} · spot 60s ${features.refMom >= 0 ? '+' : ''}${features.refMom.toFixed(2)}`;
+    el.title = `${pct}% ${up ? 'spike' : 'drop'} Â· top-5 flow ${Math.round(imbalance * 100)}% Â· YES 60s ${features.yesMom >= 0 ? '+' : ''}${features.yesMom.toFixed(2)} Â· spot 60s ${features.refMom >= 0 ? '+' : ''}${features.refMom.toFixed(2)}`;
 
     let anchorSeries = binanceLine;
     let anchorPrice = binancePrice;
@@ -1280,7 +1282,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   // Kalshi's 15m crypto markets settle on CF Benchmarks' Real Time Index
   // (BRTI for BTC, ETHUSDRTI, SOLUSDRTI): the simple average of the 60
   // one-second prints before the close. The licensed real-time index has no
-  // public feed, but it is built from a basket of major exchanges — so we
+  // public feed, but it is built from a basket of major exchanges â€” so we
   // average Coinbase + Kraken + Bitstamp and keep a rolling 60-second average
   // that mirrors the settlement calculation.
   const REF_FEEDS = {
@@ -1394,7 +1396,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     binancePrice = null;
 
     const cfg = REF_FEEDS[productId];
-    binancePriceEl.textContent = (cfg ? cfg.label : 'REF') + ' —';
+    binancePriceEl.textContent = (cfg ? cfg.label : 'REF') + ' â€”';
     if (!cfg) return;
 
     // Coinbase Exchange (public ticker)
@@ -1425,7 +1427,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
   function renderTargetLine() {
     if (!windowInfo || windowInfo.target == null) {
-      windowTargetEl.textContent = 'Target: —';
+      windowTargetEl.textContent = 'Target: â€”';
       windowTargetEl.className = 'win-target';
       return;
     }
@@ -1434,8 +1436,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     const avg = refAverage60();
     if (avg != null) {
       const diff = avg - windowInfo.target;
-      const sign = diff >= 0 ? '+' : '−';
-      text += ` · 60s ${sign}$${Math.abs(diff).toFixed(2)}`;
+      const sign = diff >= 0 ? '+' : 'âˆ’';
+      text += ` Â· 60s ${sign}$${Math.abs(diff).toFixed(2)}`;
       windowTargetEl.className = 'win-target ' + (diff >= 0 ? 'up' : 'down');
     } else {
       windowTargetEl.className = 'win-target';
@@ -1445,7 +1447,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
   // ========== Kalshi data ==========
   // Pull the current window's 1-minute candles from Kalshi and merge them with
-  // what is already on the chart. This gives the graph its "past → now" even on
+  // what is already on the chart. This gives the graph its "past â†’ now" even on
   // a fresh refresh, and fills the candlestick series with real OHLC.
   async function backfillHistory(w) {
     if (!w || !w.ticker) return;
@@ -1547,14 +1549,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       const yesPct = ob.yesPct();
       const noPct = ob.noPct();
 
-      yesPctEl.textContent = yesPct != null ? yesPct.toFixed(1) : '—';
-      noPctEl.textContent = noPct != null ? noPct.toFixed(1) : '—';
+      yesPctEl.textContent = yesPct != null ? yesPct.toFixed(1) : 'â€”';
+      noPctEl.textContent = noPct != null ? noPct.toFixed(1) : 'â€”';
       yesPctEl.className = 'kp yes' + (yesPct != null && yesPct < 35 ? ' alert' : '');
       noPctEl.className = 'kp no' + (noPct != null && noPct < 35 ? ' alert' : '');
 
       // Payout multiplier: a contract priced at p cents pays 100 -> 100/p.
-      yesMultEl.textContent = yesPct != null && yesPct > 0 ? '×' + (100 / yesPct).toFixed(2) : '—';
-      noMultEl.textContent = noPct != null && noPct > 0 ? '×' + (100 / noPct).toFixed(2) : '—';
+      yesMultEl.textContent = yesPct != null && yesPct > 0 ? 'Ã—' + (100 / yesPct).toFixed(2) : 'â€”';
+      noMultEl.textContent = noPct != null && noPct > 0 ? 'Ã—' + (100 / noPct).toFixed(2) : 'â€”';
 
       // YES% / NO% chart points (right scale)
       const nowSec = Math.floor(Date.now() / 1000);
@@ -1602,7 +1604,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
         const inWindow = yesPrices.filter(p => p.time * 1000 >= windowInfo.startMs);
         // Track the dip AND the recovery peak on BOTH sides. YES uses the raw
-        // YES% series; NO is the reverse side (100 − YES), so a market flip
+        // YES% series; NO is the reverse side (100 âˆ’ YES), so a market flip
         // produces a real NO dip instead of only the YES high-water mark.
         const dipPeak = (series) => {
           if (!series.length) return null;
@@ -1619,15 +1621,15 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         };
         const yesSide = dipPeak(inWindow);
         const noSide = dipPeak(inWindow.map(p => ({ time: p.time, value: 100 - p.value })));
-        const fmtDip = (d) => (d ? `${d.low.toFixed(1)}→${d.peak.toFixed(1)}` : '—');
-        // The cheap/active side (below 50%) gets the ▸ marker.
+        const fmtDip = (d) => (d ? `${d.low.toFixed(1)}â†’${d.peak.toFixed(1)}` : 'â€”');
+        // The cheap/active side (below 50%) gets the â–¸ marker.
         const activeSide = yesPct != null && yesPct < 50 ? 'YES' : 'NO';
         windowDipEl.textContent =
-          `Dip ${activeSide === 'YES' ? '▸' : ''}YES ${fmtDip(yesSide)} · ` +
-          `${activeSide === 'NO' ? '▸' : ''}NO ${fmtDip(noSide)}`;
+          `Dip ${activeSide === 'YES' ? 'â–¸' : ''}YES ${fmtDip(yesSide)} Â· ` +
+          `${activeSide === 'NO' ? 'â–¸' : ''}NO ${fmtDip(noSide)}`;
         windowDipEl.title =
-          `YES low ${yesSide ? yesSide.low.toFixed(1) : '—'}% → peak ${yesSide ? yesSide.peak.toFixed(1) : '—'}% · ` +
-          `NO low ${noSide ? noSide.low.toFixed(1) : '—'}% → peak ${noSide ? noSide.peak.toFixed(1) : '—'}%`;
+          `YES low ${yesSide ? yesSide.low.toFixed(1) : 'â€”'}% â†’ peak ${yesSide ? yesSide.peak.toFixed(1) : 'â€”'}% Â· ` +
+          `NO low ${noSide ? noSide.low.toFixed(1) : 'â€”'}% â†’ peak ${noSide ? noSide.peak.toFixed(1) : 'â€”'}%`;
       }
 
       renderOrderbook(ob);
@@ -1639,6 +1641,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       predTick();
 
       if (windowInfo) {
+        onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
+        onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
         const signal = scalpEngine.tick(ob, windowInfo);
         if (signal) {
           showScalpBanner(signal);
@@ -1659,7 +1663,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   }
 
   function setStatus(online, label) {
-    connectionStatus.textContent = (online ? '● ' : '● ') + (label || (online ? 'Live' : 'Offline'));
+    connectionStatus.textContent = (online ? 'â— ' : 'â— ') + (label || (online ? 'Live' : 'Offline'));
     connectionStatus.className = 'status ' + (online ? 'online' : 'offline');
   }
 
@@ -1678,15 +1682,15 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     show('rest-ask', `${k(a)} YES asks`);
     document.getElementById('rest-fill').style.width = share + '%';
     show('rest-walls', bw && aw
-      ? `Biggest: bid ${bw.price.toFixed(0)}¢ (${k(bw.size)}), ask ${aw.price.toFixed(0)}¢ (${k(aw.size)})`
-      : 'Biggest: —');
+      ? `Biggest: bid ${bw.price.toFixed(0)}Â¢ (${k(bw.size)}), ask ${aw.price.toFixed(0)}Â¢ (${k(aw.size)})`
+      : 'Biggest: â€”');
 
-    let gap = 'To target: —';
+    let gap = 'To target: â€”';
     if (windowInfo && windowInfo.target != null && binancePrice != null) {
       const diff = binancePrice - windowInfo.target;
       const mins = Math.max(0, windowInfo.closeMs - Date.now()) / 60000;
       const digits = currentSeries === 'KXSOL15M' ? 3 : 0;
-      gap = `Spot ${diff >= 0 ? '+' : '−'}$${Math.abs(diff).toFixed(digits)} vs target`;
+      gap = `Spot ${diff >= 0 ? '+' : 'âˆ’'}$${Math.abs(diff).toFixed(digits)} vs target`;
       if (mins >= 0.5) gap += `, $${(Math.abs(diff) / mins).toFixed(digits || 1)} per min left`;
     }
     show('rest-gap', gap);
@@ -1698,7 +1702,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     (ob.yesBids || []).slice(0, 8).forEach(l => {
       obYesBids.insertAdjacentHTML('beforeend', `
         <div class="ob-row bid">
-          <span class="price">${l.price.toFixed(1)}¢</span>
+          <span class="price">${l.price.toFixed(1)}Â¢</span>
           <span class="size">${l.size}</span>
           <div class="ob-bar" style="width:${Math.min(100, (l.size / Math.max(1, ob.yesBids[0]?.size || 1)) * 100)}%"></div>
         </div>
@@ -1710,17 +1714,17 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       const yesAsk = 100 - l.price;
       obYesAsks.insertAdjacentHTML('beforeend', `
         <div class="ob-row ask">
-          <span class="price">${yesAsk.toFixed(1)}¢</span>
+          <span class="price">${yesAsk.toFixed(1)}Â¢</span>
           <span class="size">${l.size}</span>
           <div class="ob-bar ask" style="width:${Math.min(100, (l.size / Math.max(1, ob.noBids[0]?.size || 1)) * 100)}%"></div>
         </div>
       `);
     });
 
-    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + '¢' : '—';
-    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + '¢' : '—';
-    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + '¢' : '—';
-    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + '¢' : '—';
+    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + 'Â¢' : 'â€”';
+    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + 'Â¢' : 'â€”';
+    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + 'Â¢' : 'â€”';
+    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + 'Â¢' : 'â€”';
   }
 
   // ========== Position calculator + sell alert ==========
@@ -1734,7 +1738,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     return posSide === 'yes' ? ob.yesPct() : ob.noPct();
   }
 
-  // Executable exit: sell YES at the YES bid; sell NO at (100 − YES ask).
+  // Executable exit: sell YES at the YES bid; sell NO at (100 âˆ’ YES ask).
   function posExitBid(ob) {
     if (!ob) return null;
     if (posSide === 'yes') return ob.bestYesBid != null ? ob.bestYesBid : ob.yesPct();
@@ -1795,7 +1799,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         sell: !!alert.sell,
       };
       flashScreen('green');
-      noteAlertFired('Alert fired · ' + clockNow());
+      noteAlertFired('Alert fired Â· ' + clockNow());
       try { if (overlayEnabled) navigator.vibrate?.([200, 80, 200]); } catch (_) {}
     }
   }
@@ -1808,7 +1812,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     exitAlertVisibleUntil = 0;
     hideExitAlert();
     flashScreen('red');
-    noteAlertFired('False alarm cleared · ' + clockNow());
+    noteAlertFired('False alarm cleared Â· ' + clockNow());
     exitAlertSuppressUntil = Date.now() + 60000;
     try { if (overlayEnabled) navigator.vibrate?.(120); } catch (_) {}
   }
@@ -1817,7 +1821,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (!posPnlEl || !posHintEl) return;
     const entry = posEntry;
     if (entry == null) {
-      posPnlEl.textContent = '—';
+      posPnlEl.textContent = 'â€”';
       posPnlEl.className = 'pos-pnl flat';
       posHintEl.textContent = 'Enter your fill to see net P&L after fees';
       posHintEl.className = 'pos-hint';
@@ -1832,9 +1836,9 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     const mark = posMarkPct(ob);
     const exitBid = posExitBid(ob);
     if (mark == null || exitBid == null) {
-      posPnlEl.textContent = '…';
+      posPnlEl.textContent = 'â€¦';
       posPnlEl.className = 'pos-pnl flat';
-      posHintEl.textContent = 'Waiting for the order book…';
+      posHintEl.textContent = 'Waiting for the order bookâ€¦';
       posHintEl.className = 'pos-hint';
       return;
     }
@@ -1847,7 +1851,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     // Track the best exit since the position was set, to catch profit give-back.
     if (posPeakExit == null || exitBid > posPeakExit) posPeakExit = exitBid;
 
-    // Break-even exit price: exit − entry − entry fee − exit fee = 0
+    // Break-even exit price: exit âˆ’ entry âˆ’ entry fee âˆ’ exit fee = 0
     let be = entry + entryFee;
     for (let i = 0; i < 12; i++) be = entry + entryFee + takerFeeCents(be);
     be = Math.min(99.9, Math.max(0, be));
@@ -1870,53 +1874,53 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     let alert = null;
 
     if (exitBid >= 90) {
-      hint = `Target hit — cash +${net.toFixed(1)}¢/sh`;
+      hint = `Target hit â€” cash +${net.toFixed(1)}Â¢/sh`;
       cls = 'good';
-      alert = { title: 'Cash out — target hit', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · +${net.toFixed(1)}¢/sh after fees. Lock it in.` };
+      alert = { title: 'Cash out â€” target hit', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% Â· +${net.toFixed(1)}Â¢/sh after fees. Lock it in.` };
     } else if (exitBid <= 20) {
-      hint = `Stop zone — cut loss ${net.toFixed(1)}¢/sh`;
+      hint = `Stop zone â€” cut loss ${net.toFixed(1)}Â¢/sh`;
       cls = 'bad';
-      alert = { title: 'Cut the loss', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Stop zone hit.` };
+      alert = { title: 'Cut the loss', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% Â· ${net.toFixed(1)}Â¢/sh. Stop zone hit.` };
     } else if (reversalFlow && net <= 0) {
-      hint = `Reversal flip — cash ${net.toFixed(1)}¢/sh`;
+      hint = `Reversal flip â€” cash ${net.toFixed(1)}Â¢/sh`;
       cls = 'bad';
-      alert = { title: 'Reversal — sell off', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · ${net.toFixed(1)}¢/sh. Exit before it drops more.` };
+      alert = { title: 'Reversal â€” sell off', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} Â· ${net.toFixed(1)}Â¢/sh. Exit before it drops more.` };
     } else if (giveBack && net > 0) {
-      hint = `Off the peak — lock +${net.toFixed(1)}¢/sh`;
+      hint = `Off the peak â€” lock +${net.toFixed(1)}Â¢/sh`;
       cls = 'good';
-      alert = { title: 'Lock the profit', sell: true, detail: `${posSide.toUpperCase()} fell ${(posPeakExit - exitBid).toFixed(1)}¢ from its peak · still +${net.toFixed(1)}¢/sh.` };
+      alert = { title: 'Lock the profit', sell: true, detail: `${posSide.toUpperCase()} fell ${(posPeakExit - exitBid).toFixed(1)}Â¢ from its peak Â· still +${net.toFixed(1)}Â¢/sh.` };
     } else if (reversalFlow && net > 0) {
-      hint = `Reversal warning — lock +${net.toFixed(1)}¢/sh`;
+      hint = `Reversal warning â€” lock +${net.toFixed(1)}Â¢/sh`;
       cls = 'warn';
-      alert = { title: 'Reversal warning', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · +${net.toFixed(1)}¢/sh. Consider cashing.` };
+      alert = { title: 'Reversal warning', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} Â· +${net.toFixed(1)}Â¢/sh. Consider cashing.` };
     } else if (minutesIn != null && minutesIn >= 3 && minutesIn <= 8 && exitBid <= entry * 0.55) {
-      hint = 'Lost 45% — re-check / cash';
+      hint = 'Lost 45% â€” re-check / cash';
       cls = 'bad';
-      alert = { title: 'Bid lost 45%', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% vs entry ${entry.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Cash the remainder.` };
+      alert = { title: 'Bid lost 45%', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% vs entry ${entry.toFixed(1)}% Â· ${net.toFixed(1)}Â¢/sh. Cash the remainder.` };
     } else if (lastFour) {
-      hint = 'Last 4 min — no new bids, manage exit';
+      hint = 'Last 4 min â€” no new bids, manage exit';
       cls = 'warn';
-      alert = { title: 'Last 4 minutes', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh. No new bids — cash or hold to settle.` };
+      alert = { title: 'Last 4 minutes', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% Â· ${net >= 0 ? '+' : ''}${net.toFixed(1)}Â¢/sh. No new bids â€” cash or hold to settle.` };
     } else if (net > 0) {
-      hint = `Hold to 90% — now +${net.toFixed(1)}¢/sh (BE ${be.toFixed(1)}%)`;
+      hint = `Hold to 90% â€” now +${net.toFixed(1)}Â¢/sh (BE ${be.toFixed(1)}%)`;
       cls = 'good';
     } else {
-      hint = `Hold — ${net.toFixed(1)}¢/sh, need ${be.toFixed(1)}% to break even`;
+      hint = `Hold â€” ${net.toFixed(1)}Â¢/sh, need ${be.toFixed(1)}% to break even`;
       cls = 'warn';
     }
 
-    posPnlEl.textContent = `${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh · ${roi >= 0 ? '+' : ''}${roi.toFixed(0)}%`;
+    posPnlEl.textContent = `${net >= 0 ? '+' : ''}${net.toFixed(1)}Â¢/sh Â· ${roi >= 0 ? '+' : ''}${roi.toFixed(0)}%`;
     posPnlEl.className = 'pos-pnl ' + (net > 0.05 ? 'up' : net < -0.05 ? 'down' : 'flat');
     posHintEl.textContent = hint;
     posHintEl.className = 'pos-hint ' + cls;
-    posPnlEl.title = `Entry ${entry.toFixed(1)}% ${posSide.toUpperCase()} · now ${mark.toFixed(1)}% (sell ${exitBid.toFixed(1)}%) · entry fee ${entryFee.toFixed(2)}¢ · exit fee ${exitFee.toFixed(2)}¢ · peak ${posPeakExit.toFixed(1)}%`;
+    posPnlEl.title = `Entry ${entry.toFixed(1)}% ${posSide.toUpperCase()} Â· now ${mark.toFixed(1)}% (sell ${exitBid.toFixed(1)}%) Â· entry fee ${entryFee.toFixed(2)}Â¢ Â· exit fee ${exitFee.toFixed(2)}Â¢ Â· peak ${posPeakExit.toFixed(1)}%`;
 
     // Don't fire an alert while the user is still typing the fill.
     const allowAlert = document.activeElement !== entryPctInput;
     const alertKey = alert ? `${posSide}:${alert.title}` : '';
 
     // The sell alert that fired is no longer the active condition and the
-    // exit price has recovered (>= 3¢): flag it as a false alarm.
+    // exit price has recovered (>= 3Â¢): flag it as a false alarm.
     if (exitAlertFired && exitAlertFired.sell &&
         alertKey !== exitAlertFired.key &&
         !(alert && alert.sell) &&
@@ -1981,8 +1985,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (!overlayEnabled) return;
     scalpBanner.classList.remove('hidden');
     scalpTitle.textContent = signal.type + ' Signal';
-    scalpDetail.textContent = `YES hit ${signal.entryPct}% at ${signal.minutesIntoWindow}min into window — double dip zone`;
-    noteAlertFired('Scalp alert · ' + clockNow());
+    scalpDetail.textContent = `YES hit ${signal.entryPct}% at ${signal.minutesIntoWindow}min into window â€” double dip zone`;
+    noteAlertFired('Scalp alert Â· ' + clockNow());
   }
 
   scalpDismiss.addEventListener('click', () => {
@@ -2014,7 +2018,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     setLiveStatus(text, 'fired');
     clearTimeout(liveResetTimer);
     liveResetTimer = setTimeout(() => {
-      if (overlayEnabled) setLiveStatus('Live alerts on · listening', 'on');
+      if (overlayEnabled) setLiveStatus('Live alerts on Â· listening', 'on');
     }, 20000);
   }
 
@@ -2024,7 +2028,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (overlayTickerSelect) overlayTickerSelect.value = overlayTicker;
     if (overlayTickerNote) overlayTickerNote.textContent = `Alerts follow ${overlayTicker} 15m.`;
     setLiveStatus(
-      overlayEnabled ? 'Live alerts on · listening' : 'Overlay alerts paused',
+      overlayEnabled ? 'Live alerts on Â· listening' : 'Overlay alerts paused',
       overlayEnabled ? 'on' : 'off'
     );
   }
@@ -2053,7 +2057,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
   async function promptInstall(which) {
     if (isStandalone()) {
-      setInstallStatus('Already installed — open it from your home screen.');
+      setInstallStatus('Already installed â€” open it from your home screen.');
       return;
     }
     if (which === 'private' && !authApi.hasAccess()) {
@@ -2069,13 +2073,13 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         const choice = await ev.userChoice;
         setInstallStatus(choice && choice.outcome === 'accepted'
           ? `${which === 'private' ? 'Private' : 'Public'} overlay installed.`
-          : 'Install dismissed — use the browser menu any time.');
+          : 'Install dismissed â€” use the browser menu any time.');
       } catch (_) {
-        setInstallStatus('Use your browser menu → “Install app”.');
+        setInstallStatus('Use your browser menu â†’ â€œInstall appâ€.');
       }
       return;
     }
-    setInstallStatus('Use the browser menu → “Install app” / “Add to Home Screen”. iPhone: Share → Add to Home Screen.');
+    setInstallStatus('Use the browser menu â†’ â€œInstall appâ€ / â€œAdd to Home Screenâ€. iPhone: Share â†’ Add to Home Screen.');
   }
 
   if (appVersionEl) {
@@ -2090,7 +2094,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   if (appUpdateBtn) {
     appUpdateBtn.addEventListener('click', async () => {
       appUpdateBtn.disabled = true;
-      setInstallStatus('Checking for a newer build…');
+      setInstallStatus('Checking for a newer buildâ€¦');
       try {
         const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
         if (reg) await reg.update();
@@ -2099,13 +2103,42 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     });
   }
 
-  window.addEventListener('beforeinstallprompt', (e) => {
+  
+  // MCP ""copy"" buttons (copy the URL / JSON snippet)
+  document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.getAttribute('data-copy-target');
+      const el = id && document.getElementById(id);
+      const text = el ? (el.innerText || el.textContent || '').trim() : '';
+      if (!text) return;
+      let ok = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      } catch (_) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand('copy');
+          ta.remove();
+        } catch (_) {}
+      }
+      const prev = btn.textContent;
+      btn.textContent = ok ? 'Copied!' : 'Copy failed';
+      setTimeout(() => { btn.textContent = prev; }, 1600);
+    });
+  });
+window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     installPromptEvent = e;
   });
   window.addEventListener('appinstalled', () => {
     installPromptEvent = null;
-    setInstallStatus('Overlay installed — launch it from your home screen.');
+    setInstallStatus('Overlay installed â€” launch it from your home screen.');
   });
 
   if (overlayEnabledInput) {
@@ -2134,7 +2167,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   try {
     authApi.onAccess((granted) => {
       if (installPrivateBtn) {
-        installPrivateBtn.textContent = granted ? '🔓 Private overlay — install' : '🔒 Private overlay';
+        installPrivateBtn.textContent = granted ? 'ðŸ”“ Private overlay â€” install' : 'ðŸ”’ Private overlay';
       }
     });
   } catch (_) {}
@@ -2157,14 +2190,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     scalpList.innerHTML = sigs.map(s => {
       const cls = s.status === 'hit-target' ? 'hit' : s.status === 'stopped' ? 'stopped' : 'active';
       const multNum = Number(s.multiplier);
-      const mult = s.multiplier != null && isFinite(multNum) ? '×' + multNum.toFixed(2) : '—';
-      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + '¢' : '—';
+      const mult = s.multiplier != null && isFinite(multNum) ? 'Ã—' + multNum.toFixed(2) : 'â€”';
+      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + 'Â¢' : 'â€”';
       const time = new Date(s.entryTime).toLocaleTimeString();
       return `
         <div class="scalp-item ${cls}">
           <div class="scalp-main">
             <div class="scalp-type">${s.type}</div>
-            <div class="scalp-meta">${time} · ${s.ticker} · ${s.minutesIntoWindow}min in</div>
+            <div class="scalp-meta">${time} Â· ${s.ticker} Â· ${s.minutesIntoWindow}min in</div>
           </div>
           <div class="scalp-stats">
             <div class="stat"><span>Entry</span><span class="val">${s.entryPct.toFixed(1)}%</span></div>
@@ -2194,13 +2227,13 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     }
     if (info.hasKey && info.id) {
       const kind = info.type === 'ed25519' ? 'Ed25519' : info.type === 'rsa' ? 'RSA' : 'key';
-      keyStatusEl.textContent = `Key loaded ✓ · ${info.id.slice(0, 8)}… (${kind}) — orders are signed in this browser.`;
+      keyStatusEl.textContent = `Key loaded âœ“ Â· ${info.id.slice(0, 8)}â€¦ (${kind}) â€” orders are signed in this browser.`;
       keyStatusEl.className = 'key-status ok';
     } else if (info.hasKey) {
-      keyStatusEl.textContent = 'Key file loaded — enter the API Key ID to enable live trading.';
+      keyStatusEl.textContent = 'Key file loaded â€” enter the API Key ID to enable live trading.';
       keyStatusEl.className = 'key-status warn';
     } else {
-      keyStatusEl.textContent = 'No key loaded — live trading off.';
+      keyStatusEl.textContent = 'No key loaded â€” live trading off.';
       keyStatusEl.className = 'key-status';
     }
     if (keyIdInput && info.id && !keyIdInput.value) keyIdInput.value = info.id;
@@ -2209,7 +2242,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   async function handleKeyFile(file) {
     if (!file) return;
     try {
-      renderKeyStatus('Reading key…', 'warn');
+      renderKeyStatus('Reading keyâ€¦', 'warn');
       const pem = await file.text();
       const fromName = keyIdFromFilename(file.name);
       if (fromName && keyIdInput && !keyIdInput.value.trim()) keyIdInput.value = fromName;
@@ -2218,7 +2251,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       renderKeyStatus();
       updateTradeStatus();
       if (!id) {
-        renderKeyStatus('Key file loaded — enter the API Key ID (e.g. e5ef2326-…) to enable live trading.', 'warn');
+        renderKeyStatus('Key file loaded â€” enter the API Key ID (e.g. e5ef2326-â€¦) to enable live trading.', 'warn');
       }
     } catch (e) {
       console.error('Key load failed', e);
@@ -2257,12 +2290,12 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     keyVerifyBtn.addEventListener('click', async () => {
       keyVerifyBtn.disabled = true;
       const prev = keyVerifyBtn.textContent;
-      keyVerifyBtn.textContent = 'Checking…';
+      keyVerifyBtn.textContent = 'Checkingâ€¦';
       try {
         const bal = await verifyTradingKey();
         const cents = bal && bal.balance != null ? bal.balance : (bal && bal.portfolio_value != null ? bal.portfolio_value : null);
         const money = cents != null ? `$${(Number(cents) / 100).toFixed(2)}` : 'ok';
-        renderKeyStatus(`Key verified ✓ — balance ${money}`, 'ok');
+        renderKeyStatus(`Key verified âœ“ â€” balance ${money}`, 'ok');
       } catch (e) {
         // Prefer the actionable hint (deleted key, ID/file mismatch, missing scope)
         // over the raw Kalshi code. Fall back to the raw message for network errors.
@@ -2307,7 +2340,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
   function updateTradeStatus() {
     const info = getTradingKeyInfo();
-    const keyStr = info.hasKey ? (info.id ? `Key ✓ ${info.id.slice(0, 8)}…` : 'Key ✓ (no ID)') : 'No key';
+    const keyStr = info.hasKey ? (info.id ? `Key âœ“ ${info.id.slice(0, 8)}â€¦` : 'Key âœ“ (no ID)') : 'No key';
     const mode = liveTrading ? 'LIVE' : 'PAPER';
     tradeStatus.textContent = `${mode} | ${keyStr}`;
     tradeStatus.className = liveTrading ? 'trade-live' : 'trade-paper';
@@ -2344,8 +2377,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     }
 
     const confirmMsg = liveTrading
-      ? `PLACE LIVE ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`
-      : `PAPER ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}`;
+      ? `PLACE LIVE ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}Â¢\nAmount: $${amount}\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`
+      : `PAPER ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}Â¢\nAmount: $${amount}\nMarket: ${currentTicker}`;
 
     if (liveTrading) {
       const resp = prompt(confirmMsg);
@@ -2364,7 +2397,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       }
       try {
         placeOrderBtn.disabled = true;
-        placeOrderBtn.textContent = 'Placing…';
+        placeOrderBtn.textContent = 'Placingâ€¦';
         const result = await placeOrderLive({
           ticker: currentTicker,
           side,
@@ -2383,7 +2416,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         placeOrderBtn.disabled = false;
       }
     } else {
-      tradeStatus.textContent = `Paper order logged: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}¢`;
+      tradeStatus.textContent = `Paper order logged: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}Â¢`;
     }
   }
 
@@ -2558,6 +2591,10 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   initAuth().catch((e) => console.error('Auth init failed', e));
   loadTradingKey()
     .then(() => { renderKeyStatus(); updateTradeStatus(); })
-    .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored — upload it again.', 'bad'); });
+    .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored â€” upload it again.', 'bad'); });
 
 })();
+
+
+
+
