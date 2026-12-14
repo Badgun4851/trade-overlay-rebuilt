@@ -1,4 +1,4 @@
-﻿const CACHE_NAME = 'trade-overlay-clean-v29';
+﻿const CACHE_NAME = 'trade-overlay-clean-v30';
 const ASSETS = [
   './',
   './index.html',
