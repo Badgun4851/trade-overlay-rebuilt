@@ -162,6 +162,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   let overlayEnabled = true;
   let overlayTicker = 'BTC';
   let installPromptEvent = null;
+  let liveResetTimer = null;
   try {
     const savedOverlay = JSON.parse(localStorage.getItem(OVERLAY_KEY) || 'null');
     if (savedOverlay && typeof savedOverlay.enabled === 'boolean') overlayEnabled = savedOverlay.enabled;
@@ -2011,9 +2012,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   function noteAlertFired(text) {
     if (!overlayEnabled) return;
     setLiveStatus(text, 'fired');
+    clearTimeout(liveResetTimer);
+    liveResetTimer = setTimeout(() => {
+      if (overlayEnabled) setLiveStatus('Live alerts on · listening', 'on');
+    }, 20000);
   }
 
   function syncOverlayUi() {
+    clearTimeout(liveResetTimer);
     if (overlayEnabledInput) overlayEnabledInput.checked = overlayEnabled;
     if (overlayTickerSelect) overlayTickerSelect.value = overlayTicker;
     if (overlayTickerNote) overlayTickerNote.textContent = `Alerts follow ${overlayTicker} 15m.`;
