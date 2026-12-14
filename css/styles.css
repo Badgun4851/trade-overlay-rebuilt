@@ -267,7 +267,24 @@ html, body {
   flex: 1;
   width: 100%;
   position: relative;
-  min-height: 0;
+  min-height: 340px;
+}
+
+@media (min-width: 900px) {
+  /* Give the chart real depth on desktop; allow page scroll instead of squeezing. */
+  html, body {
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  #app {
+    min-height: 100vh;
+    height: auto;
+  }
+  #chart-container {
+    min-height: 62vh;
+  }
 }
 
 /* Prediction badge, anchored to the tip of the reference-price line */
@@ -1660,21 +1677,6 @@ body.auth-open { overflow: hidden; }
   line-height: 1.4;
   margin-top: 2px;
 }
-
-.exit-alert-never {
-  flex-shrink: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(246, 70, 93, 0.55);
-  background: rgba(246, 70, 93, 0.12);
-  color: #f6465d;
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.exit-alert-never:hover { background: rgba(246, 70, 93, 0.2); }
 
 @keyframes exitDrop {
   from { opacity: 0; transform: translate(-50%, -8px); }
