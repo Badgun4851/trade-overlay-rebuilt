@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -12,7 +12,7 @@
   <title>Kalshi Scalp Overlay</title>
   <link rel="stylesheet" href="css/styles.css?v=32" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=52"></script>
+  <script type="module" src="js/app.js?v=53"></script>
   <script>
     (function () {
       var KEY = "kalshi_active_rule_v1";
@@ -344,6 +344,7 @@
             <div class="mcp-step-num">1</div>
             <div class="mcp-step-body">
               <div class="mcp-step-title">Copy your secret address (this is like a house key — don’t share it)</div>
+              <p class="mcp-how">Where is the token? It is a secret you set in Cloudflare: <strong>Workers &amp; Pages → trade-overlay-rebuilt → Settings → Environment variables → Production secrets → MCP_TOKEN</strong>. Copy that value and replace <code>YOUR_TOKEN</code> below. (<code>VAULT_TOKEN</code> also works as a fallback.) The page cannot show it to you because it lives only on the server.</p>
               <div class="mcp-copy-row">
                 <code class="mcp-code" id="mcp-url">https://trade-overlay-rebuilt.pages.dev/mcp?token=YOUR_TOKEN</code>
                 <button class="app-btn mcp-copy" type="button" data-copy-target="mcp-url">Copy</button>
@@ -389,7 +390,7 @@
               <h3>Overlay App</h3>
               <p class="app-sub">Install on your phone for a full-screen overlay. Public build covers the free chart; the private build unlocks Scalp + Trade while your access is active.</p>
             </div>
-            <span class="app-version" id="app-version" title="Current web build">v52</span>
+            <span class="app-version" id="app-version" title="Current web build">v53</span>
           </div>
 
           <div class="app-actions">
