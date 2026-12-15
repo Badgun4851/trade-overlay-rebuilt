@@ -12,8 +12,8 @@
 } from './kalshi.js?v=9';
 import { scalpEngine } from './scalper.js?v=7';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
-import { onQuote } from './bot.js?v=2';
-import { onLiveQuote } from './live.js?v=2';
+import { onQuote } from './bot.js?v=3';
+import { onLiveQuote } from './live.js?v=3';
 import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
@@ -1757,11 +1757,13 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           // Trade rule: predict settlement from first 3 candles + resting orders.
           // Scalp entries are paused while this rule is active.
           onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}` });
+          onLiveQuote(ob.bestYesBid, 0, windowInfo); // no new buys; still manage open position
         } else {
           onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil });
         }
 
         if (rule === 'scalp' && inCooldown) {
+          onLiveQuote(ob.bestYesBid, 0, windowInfo); // keep stop/target active in cooldown
           const left = Math.max(1, Math.ceil((scalpCooldownUntil - Date.now()) / 1000));
           const el = document.getElementById('bot-status');
           if (el && !/holding/.test(el.textContent || '')) {
@@ -2322,7 +2324,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
     const sel = e.target && e.target.closest ? e.target.closest('#rule-select') : null;
     if (sel) setActiveRule(sel.value);
   });
-  syncRuleUi();; } catch (_) {}
+  syncRuleUi();
 
   function renderScalpList() {
     const sigs = scalpEngine.getSignals();
