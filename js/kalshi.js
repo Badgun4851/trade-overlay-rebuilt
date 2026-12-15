@@ -1,13 +1,13 @@
-﻿/**
+/**
  * Kalshi client.
- * Reads orderbooks and market info from Kalshi's public API â€” no auth key needed
+ * Reads orderbooks and market info from Kalshi's public API — no auth key needed
  * for market data reads.
  *
  * Live orders sign requests in the browser with WebCrypto using the RSA private
  * key file Kalshi gives you (`<key-id>.txt`). The signed request then goes
  * through the Cloudflare edge relay (functions/api/kalshi/[[path]].js), because
  * Kalshi rejects browser-origin requests. The key never leaves your browser and
- * is never committed to the repo â€” it is kept in localStorage so you stay signed
+ * is never committed to the repo — it is kept in localStorage so you stay signed
  * in between reloads.
  */
 
@@ -23,7 +23,7 @@ const KEY_STORE = 'kalshi_trade_key_v1';
 let goodBase = KALSHI_BASES[0];
 
 // ========== Trading key (uploaded .txt / .pem) ==========
-// { id, pem, cryptoKey, type } â€” cryptoKey is a non-extractable CryptoKey.
+// { id, pem, cryptoKey, type } — cryptoKey is a non-extractable CryptoKey.
 // type is 'rsa' (RSA-PSS) or 'ed25519' (Kalshi's current default key type).
 let tradeKey = { id: '', pem: '', cryptoKey: null, type: '' };
 
@@ -178,14 +178,14 @@ async function signedFetch(method, path, body) {
     const e = (data && data.error) || data;
     const detail = e && typeof e === 'object'
       ? [e.code, e.message, e.details].filter(Boolean)
-          .map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' â€” ') || JSON.stringify(e)
+          .map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' — ') || JSON.stringify(e)
       : String(e || text || res.status);
     const code = e && typeof e === 'object' ? String(e.code || '') : '';
     const reason = e && typeof e === 'object' ? String(e.details || '') : '';
     let hint = '';
     if (res.status === 401) {
       if (/NOT_FOUND/i.test(reason)) {
-        hint = 'Kalshi does not recognize this Key ID. It was deleted, or it belongs to a different Kalshi account (or to the demo environment). Create a fresh key at kalshi.com â†’ Account & security â†’ API keys, then load the new file and its Key ID here.';
+        hint = 'Kalshi does not recognize this Key ID. It was deleted, or it belongs to a different Kalshi account (or to the demo environment). Create a fresh key at kalshi.com → Account & security → API keys, then load the new file and its Key ID here.';
       } else if (/SIGNATURE|KEY/i.test(reason)) {
         hint = 'The private key file does not match this Key ID. Use the private key and Key ID from the same Create key step.';
       } else {
@@ -204,7 +204,7 @@ async function signedFetch(method, path, body) {
   return data;
 }
 
-/** Signed GET â€” used to smoke-test the key (portfolio balance needs auth). */
+/** Signed GET — used to smoke-test the key (portfolio balance needs auth). */
 export async function verifyTradingKey() {
   return signedFetch('GET', '/portfolio/balance');
 }
