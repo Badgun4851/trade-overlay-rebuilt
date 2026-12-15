@@ -1,63 +1,49 @@
-﻿const CACHE_NAME = 'trade-overlay-clean-v39';
+﻿const CACHE_NAME = 'trade-overlay-clean-v41';
+
 const ASSETS = [
-  './',
-  './index.html',
-  './css/styles.css',
-  './js/kalshi.js',
-  './js/scalper.js',
-  './js/bot.js',
-  './js/live.js',
-  './js/watcher.js',
-  './js/app.js',
-  './manifest.json',
-  './icons/icon-192.png',
-  './icons/icon-512.png'
+  '/',
+  '/index.html',
+  '/css/styles.css?v=30',
+  '/js/app.js?v=51',
+  '/js/kalshi.js?v=9',
+  '/js/scalper.js?v=7',
+  '/js/watcher.js?v=2',
+  '/js/bot.js?v=2',
+  '/js/live.js?v=2',
+  '/js/auth.js?v=5',
+  '/manifest.json',
+  '/icons/icon-192.svg',
+  '/icons/icon-512.svg'
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
-  );
   self.skipWaiting();
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)));
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-
-  // Other sites (exchanges, Kalshi, CDN): always live, cached copy only if offline
-  if (url.origin !== self.location.origin) {
-    event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
-    return;
-  }
-
-  // Own files: network first so uploaded updates show right away; cache only when offline
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.startsWith('/mcp')) return;
+  event.respondWith((async () => {
+    const cached = await caches.match(event.request);
+    const net = fetch(event.request).then((res) => {
+      if (res && res.ok) {
         const copy = res.clone();
         caches.open(CACHE_NAME).then((c) => c.put(event.request, copy)).catch(() => {});
-        return res;
-      })
-      .catch(() => caches.match(event.request))
-  );
+      }
+      return res;
+    }).catch(() => null);
+    return cached || (await net) || new Response('offline', { status: 503 });
+  })());
 });
-
-
-
-
-
-
-
-
-
-
