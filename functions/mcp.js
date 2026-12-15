@@ -116,7 +116,7 @@ const TOOLS = [
   },
   {
     name: 'get_prediction_review',
-    description: 'Daily review packet: the dashboard\'s right/wrong prediction calls with confidence buckets, per-series accuracy, paper P&L, feature averages for hits vs misses, and recent misses. Run this once a day before deciding whether to recalibrate.',
+    description: 'Daily review packet counted per 15m window (not per 6s call): window accuracy and direction runs, 5-point confidence buckets, minute-in-window splits, vote-aligned hit-vs-miss feature separation, cross-client weight consensus, frozen-model holdout validation, and recent misses. Run this once a day before deciding whether to recalibrate.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -126,7 +126,7 @@ const TOOLS = [
   },
   {
     name: 'submit_model_update',
-    description: 'Write reviewed calibration back to the dashboard prediction model. Only model numbers are written (w0 bias, w1 order flow, w2 YES momentum, w3 spot momentum); no orders or keys. The dashboard applies a newer version on its next load.',
+    description: 'Write reviewed calibration back to the dashboard prediction model. Only model numbers are written (w0 bias, w1 order flow, w2 YES momentum, w3 spot momentum); no orders or keys. Weights are frozen for freezeDays so the next review judges them on unseen calls. The dashboard applies a newer version on its next load.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -136,6 +136,7 @@ const TOOLS = [
         w2: { type: 'number', description: 'YES% 60s momentum weight (-2.5 to 2.5)' },
         w3: { type: 'number', description: 'Spot 60s momentum weight (-2.5 to 2.5)' },
         note: { type: 'string', description: 'Short reason for the change, stored with the model' },
+        freezeDays: { type: 'number', description: 'Days to freeze weights for out-of-sample holdout (1-14, default 3)', default: 3 },
       },
     },
   },
@@ -518,6 +519,10 @@ function clampNum(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
+const CONF_BUCKETS = ['56-60', '61-65', '66-70', '71-75', '76-80', '81-85', '86-90', '91-100'];
+const FEATURE_KEYS = ['imb', 'yesMom', 'refMom'];
+const MIN_WINDOWS_FOR_CHANGE = 20;
+
 function hitRatePct(t) {
   const n = t ? (t.n != null ? t.n : t.calls) : 0;
   return n ? Math.round((t.hits / n) * 100) : null;
@@ -527,12 +532,87 @@ function avgOrNull(arr) {
   return arr && arr.length ? +(arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(4) : null;
 }
 
+function medianOf(arr) {
+  if (!arr || !arr.length) return null;
+  const v = arr.slice().sort((a, b) => a - b);
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? +v[m].toFixed(4) : +((v[m - 1] + v[m]) / 2).toFixed(4);
+}
+
 function confidenceBucket(pct) {
   if (pct == null) return null;
   if (pct <= 60) return '56-60';
-  if (pct <= 70) return '61-70';
-  if (pct <= 80) return '71-80';
-  return '81-100';
+  if (pct <= 65) return '61-65';
+  if (pct <= 70) return '66-70';
+  if (pct <= 75) return '71-75';
+  if (pct <= 80) return '76-80';
+  if (pct <= 85) return '81-85';
+  if (pct <= 90) return '86-90';
+  return '91-100';
+}
+
+function isHighConfidence(pct) {
+  return pct != null && Number(pct) >= 81;
+}
+
+function windowKey(r) {
+  return r.win || r.ticker || ('auto:' + Math.floor(Number(r.t) / 900000));
+}
+
+function windowId(series, key) {
+  return String(series || '') + '|' + String(key).slice(0, 60);
+}
+
+function voteSign(r) {
+  return (r.vote === false || r.dir === 'drop') ? -1 : 1;
+}
+
+function ensureWindow(map, series, key) {
+  const id = windowId(series, key);
+  let w = map.get(id);
+  if (!w) {
+    w = {
+      id, key: String(key).slice(0, 60), series, n: 0, hits: 0, miss: 0,
+      votes: { spike: 0, drop: 0 }, mins: {}, buckets: {}, models: {},
+      dirs: [], rows: [], fromRollup: false, first: 0, last: 0,
+    };
+    map.set(id, w);
+  }
+  return w;
+}
+
+function addCount(t, hit) {
+  t.n = (t.n || 0) + 1;
+  if (hit) t.hits = (t.hits || 0) + 1; else t.miss = (t.miss || 0) + 1;
+}
+
+function mergeCount(dst, src) {
+  dst.n = (dst.n || 0) + (Number(src.n) || 0);
+  dst.hits = (dst.hits || 0) + (Number(src.hits) || 0);
+  dst.miss = (dst.miss || 0) + (Number(src.miss) || 0);
+}
+
+function longestRun(dirs) {
+  const sorted = (dirs || []).slice().sort((a, b) => a.t - b.t);
+  let best = 0, cur = 0, last = null;
+  for (const d of sorted) {
+    if (d.dir === last) cur += 1; else { cur = 1; last = d.dir; }
+    if (cur > best) best = cur;
+  }
+  return best;
+}
+
+function bucketOut(t, windowCount, windowMajorityRate) {
+  const n = windowCount || 0;
+  return {
+    calls: t ? t.n : 0,
+    hits: t ? t.hits : 0,
+    miss: t ? t.miss : 0,
+    hitRatePct: hitRatePct(t),
+    windows: n,
+    windowHitRatePct: windowMajorityRate == null ? null : windowMajorityRate,
+    reliable: n >= MIN_WINDOWS_FOR_CHANGE,
+  };
 }
 
 async function listJournalSnapshots(env) {
@@ -570,19 +650,23 @@ async function getPredictionReview(env, args) {
   const holds = { rows: [], checks: 0, crossed: 0 };
   const recent = [];
   const clientModels = [];
+  const windows = new Map();
+  const logBuckets = {};
+  const bucketWindowStats = {};
   let latest = 0;
 
   for (const snap of snaps) {
     if (!snap || !isFinite(snap.updatedAt) || snap.updatedAt < cutoff) continue;
     const hasLog = Array.isArray(snap.log) && snap.log.length > 0;
     const hasDaily = snap.daily && Object.keys(snap.daily).length > 0;
+    const hasWindows = snap.windows && Object.keys(snap.windows).length > 0;
     const h = snap.holds;
     if (h) {
-      holds.checks += Number(h.checks) || 0; // base-rate counts are all-time
+      holds.checks += Number(h.checks) || 0;
       holds.crossed += Number(h.crossed) || 0;
       for (const r of (h.rows || [])) if (r.t >= cutoff) holds.rows.push(r);
     }
-    if (!hasLog && !hasDaily) continue; // empty snapshots (smoke tests, idle tabs)
+    if (!hasLog && !hasDaily && !hasWindows) continue;
     totals.clients += 1;
     latest = Math.max(latest, snap.updatedAt);
     if (snap.weights && Object.keys(snap.weights).length) {
@@ -594,8 +678,8 @@ async function getPredictionReview(env, args) {
       });
     }
 
-    const daily = snap.daily && typeof snap.daily === 'object' ? snap.daily : {};
     let hadDaily = false;
+    const daily = snap.daily && typeof snap.daily === 'object' ? snap.daily : {};
     for (const [day, b] of Object.entries(daily)) {
       const end = Date.parse(day + 'T23:59:59.999Z');
       if (!isFinite(end) || end < cutoff) continue;
@@ -611,6 +695,7 @@ async function getPredictionReview(env, args) {
         t.miss += Number(v.miss) || 0;
       }
       for (const [k, v] of Object.entries(b.buckets || {})) {
+        if (!CONF_BUCKETS.includes(k)) continue;
         const t = buckets[k] || (buckets[k] = { n: 0, hits: 0, miss: 0 });
         t.n += Number(v.n) || 0;
         t.hits += Number(v.hits) || 0;
@@ -618,60 +703,239 @@ async function getPredictionReview(env, args) {
       }
     }
 
+    // Window roll-ups are the independent sample. Log rows are still read for
+    // features, minute detail and direction runs.
+    for (const [key, w] of Object.entries(snap.windows || {})) {
+      if (!w || typeof w !== 'object') continue;
+      if (w.last && w.last < cutoff) continue;
+      const s = w.s || snap.series;
+      const W = ensureWindow(windows, s, key);
+      W.fromRollup = true;
+      mergeCount(W, w);
+      W.votes.spike += Number(w.votes && w.votes.spike) || 0;
+      W.votes.drop += Number(w.votes && w.votes.drop) || 0;
+      for (const [m, v] of Object.entries(w.mins || {})) {
+        if (!v) continue;
+        const t = W.mins[m] || (W.mins[m] = { n: 0, hits: 0 });
+        mergeCount(t, v);
+      }
+      for (const [k, v] of Object.entries(w.buckets || {})) {
+        if (!CONF_BUCKETS.includes(k) || !v) continue;
+        const t = W.buckets[k] || (W.buckets[k] = { n: 0, hits: 0 });
+        mergeCount(t, v);
+      }
+      for (const [mv, v] of Object.entries(w.models || {})) {
+        if (!v) continue;
+        const t = W.models[mv] || (W.models[mv] = { n: 0, hits: 0 });
+        mergeCount(t, v);
+      }
+      W.first = Math.min(W.first || Number(w.first) || Infinity, Number(w.first) || Infinity);
+      W.last = Math.max(W.last, Number(w.last) || 0);
+      if (!isFinite(W.first)) W.first = 0;
+    }
+
     for (const r of (snap.log || [])) {
       if (!r || !isFinite(r.t) || r.t < cutoff) continue;
       const series = r.s || snap.series;
-      recent.push({ ...r, series });
-      if (hadDaily || typeof r.hit !== 'boolean') continue;
-      // Older snapshot without daily roll-up: derive the summary from rows.
+      const row = { ...r, series };
+      recent.push(row);
+      const key = windowKey(row);
+      const id = windowId(series, key);
+      const W = ensureWindow(windows, series, key);
+      if (!W.fromRollup && (row.hit === true || row.hit === false)) {
+        addCount(W, row.hit === true);
+        W.votes[row.dir === 'drop' ? 'drop' : 'spike'] += 1;
+        if (isFinite(row.min)) {
+          const m = String(Math.max(0, Math.min(14, Math.floor(Number(row.min)))));
+          const t = W.mins[m] || (W.mins[m] = { n: 0, hits: 0 });
+          addCount(t, row.hit === true);
+        }
+        const bk = confidenceBucket(row.start);
+        if (bk) {
+          const bt = W.buckets[bk] || (W.buckets[bk] = { n: 0, hits: 0 });
+          addCount(bt, row.hit === true);
+        }
+        const mv = String(row.modelV || 0);
+        const mm = W.models[mv] || (W.models[mv] = { n: 0, hits: 0 });
+        addCount(mm, row.hit === true);
+      }
+      W.dirs.push({ t: row.t, dir: row.dir === 'drop' ? 'drop' : 'spike' });
+      W.rows.push(row);
+      W.first = W.first ? Math.min(W.first, row.t) : row.t;
+      W.last = Math.max(W.last, row.t);
+      if (row.hit !== true && row.hit !== false) continue;
+
+      const bk = confidenceBucket(row.start);
+      if (bk) {
+        const bt = logBuckets[bk] || (logBuckets[bk] = { n: 0, hits: 0, miss: 0 });
+        addCount(bt, row.hit === true);
+        const bw = bucketWindowStats[bk] || (bucketWindowStats[bk] = {});
+        const ws = bw[id] || (bw[id] = { n: 0, hits: 0 });
+        addCount(ws, row.hit === true);
+      }
+      if (hadDaily || typeof row.hit !== 'boolean') continue;
       totals.calls += 1;
-      if (r.hit) totals.hits += 1; else totals.miss += 1;
-      if (r.paper && isFinite(r.paper.pnl)) totals.paper += Number(r.paper.pnl) || 0;
+      if (row.hit) totals.hits += 1; else totals.miss += 1;
+      if (row.paper && isFinite(row.paper.pnl)) totals.paper += Number(row.paper.pnl) || 0;
       const st = bySeries[series] || (bySeries[series] = { n: 0, hits: 0, miss: 0 });
       st.n += 1;
-      if (r.hit) st.hits += 1; else st.miss += 1;
-      const bk = confidenceBucket(r.start);
-      if (bk) {
-        const bt = buckets[bk] || (buckets[bk] = { n: 0, hits: 0, miss: 0 });
-        bt.n += 1;
-        if (r.hit) bt.hits += 1; else bt.miss += 1;
+      if (row.hit) st.hits += 1; else st.miss += 1;
+    }
+  }
+
+  const winList = [...windows.values()].filter(w => (w.hits + w.miss) > 0);
+  const majorityWindows = winList.filter(w => w.hits > w.miss);
+  const meanHit = avgOrNull(winList.map(w => w.hits / (w.hits + w.miss)));
+  const longest = winList.length ? Math.max(...winList.map(w => longestRun(w.dirs))) : 0;
+  const windowSummary = {
+    windows: windows.size,
+    scoredWindows: winList.length,
+    majorityCorrectWindows: majorityWindows.length,
+    windowAccuracyPct: winList.length ? Math.round((majorityWindows.length / winList.length) * 100) : null,
+    meanWindowHitRatePct: meanHit == null ? null : Math.round(meanHit * 100),
+    callsPerWindow: totals.calls && windows.size ? +(totals.calls / windows.size).toFixed(1) : null,
+    longestSameDirectionRun: longest,
+    note: 'Calls every ~6s inside one 15m window are not independent. Judge accuracy and weight changes on windows.',
+  };
+
+  const byWindow = winList
+    .sort((x, y) => y.last - x.last)
+    .slice(0, 30)
+    .map(w => ({
+      key: w.key,
+      series: w.series,
+      calls: w.n,
+      hits: w.hits,
+      miss: w.miss,
+      hitRatePct: hitRatePct(w),
+      majorityCorrect: w.hits > w.miss,
+      votes: w.votes,
+      longestSameDirectionRun: longestRun(w.dirs),
+      minutes: Object.fromEntries(Object.entries(w.mins).map(([m, v]) => [m, bucketOut(v)])),
+      confidence: Object.fromEntries(Object.entries(w.buckets).map(([k, v]) => [k, bucketOut(v)])),
+      models: Object.fromEntries(Object.entries(w.models).map(([mv, v]) => [mv, bucketOut(v)])),
+      fromRollup: w.fromRollup,
+      lastAt: w.last ? new Date(w.last).toISOString() : null,
+    }));
+
+  const minuteMap = {};
+  for (let m = 0; m < 15; m++) minuteMap[String(m)] = { n: 0, hits: 0, miss: 0, winSet: new Set() };
+  for (const w of winList) {
+    for (const [m, v] of Object.entries(w.mins)) {
+      const t = minuteMap[m];
+      if (!t) continue;
+      t.n += Number(v.n) || 0;
+      t.hits += Number(v.hits) || 0;
+      t.miss += Number(v.miss) || 0;
+      t.winSet.add(w.id);
+    }
+  }
+  const byMinute = {};
+  for (const [m, t] of Object.entries(minuteMap)) byMinute[m] = bucketOut(t, t.winSet.size);
+  const phases = { '0-2': [0, 1, 2], '3-5': [3, 4, 5], '6-9': [6, 7, 8, 9], '10-12': [10, 11, 12], '13-14': [13, 14] };
+  const byWindowPhase = {};
+  for (const [name, mins] of Object.entries(phases)) {
+    const t = { n: 0, hits: 0, miss: 0 };
+    const set = new Set();
+    for (const m of mins) {
+      const mm = minuteMap[String(m)];
+      if (!mm) continue;
+      t.n += mm.n; t.hits += mm.hits; t.miss += mm.miss;
+      for (const id of mm.winSet) set.add(id);
+    }
+    byWindowPhase[name] = bucketOut(t, set.size);
+  }
+
+  const calibration = {};
+  for (const k of CONF_BUCKETS) {
+    const t = buckets[k] || logBuckets[k] || { n: 0, hits: 0, miss: 0 };
+    const bw = bucketWindowStats[k] || {};
+    const ids = Object.keys(bw);
+    const maj = ids.filter(id => bw[id].hits > bw[id].miss).length;
+    calibration[k] = bucketOut(t, ids.length, ids.length ? Math.round((maj / ids.length) * 100) : null);
+  }
+
+  const featAccum = {};
+  for (const k of FEATURE_KEYS) featAccum[k] = { rawHit: [], rawMiss: [], winHit: [], winMiss: [] };
+  for (const r of recent) {
+    if (r.hit !== true && r.hit !== false) continue;
+    if (!r.feats || typeof r.feats !== 'object') continue;
+    const sign = voteSign(r);
+    r._aligned = {};
+    for (const k of FEATURE_KEYS) {
+      const x = Number(r.feats[k]);
+      if (!isFinite(x)) continue;
+      const ax = x * sign;
+      r._aligned[k] = ax;
+      featAccum[k][r.hit ? 'rawHit' : 'rawMiss'].push(ax);
+    }
+  }
+  for (const w of winList) {
+    for (const k of FEATURE_KEYS) {
+      const h = [], m = [];
+      for (const r of w.rows) {
+        const ax = r._aligned && r._aligned[k];
+        if (!isFinite(ax)) continue;
+        (r.hit === true ? h : m).push(ax);
+      }
+      if (h.length && m.length) {
+        featAccum[k].winHit.push(h.reduce((a, b) => a + b, 0) / h.length);
+        featAccum[k].winMiss.push(m.reduce((a, b) => a + b, 0) / m.length);
       }
     }
   }
-
-  const hitFeats = { imb: [], yesMom: [], refMom: [] };
-  const missFeats = { imb: [], yesMom: [], refMom: [] };
-  for (const r of recent) {
-    if (!r.feats || typeof r.feats !== 'object') continue;
-    const target = r.hit === true ? hitFeats : r.hit === false ? missFeats : null;
-    if (!target) continue;
-    for (const k of ['imb', 'yesMom', 'refMom']) {
-      if (isFinite(r.feats[k])) target[k].push(Number(r.feats[k]));
+  const featureSeparation = {};
+  for (const k of FEATURE_KEYS) {
+    const f = featAccum[k];
+    const alignedHitAvg = avgOrNull(f.winHit);
+    const alignedMissAvg = avgOrNull(f.winMiss);
+    const alignedDelta = (alignedHitAvg != null && alignedMissAvg != null)
+      ? +(alignedHitAvg - alignedMissAvg).toFixed(4) : null;
+    const windowsWithBoth = f.winHit.length;
+    let verdict = 'insufficient', suggestedFactor = null;
+    if (windowsWithBoth >= MIN_WINDOWS_FOR_CHANGE && alignedDelta != null) {
+      if (alignedDelta > 0.05) { verdict = 'keep'; suggestedFactor = 1; }
+      else if (alignedDelta > 0) { verdict = 'shrink'; suggestedFactor = 0.5; }
+      else { verdict = 'drop'; suggestedFactor = 0; }
     }
+    featureSeparation[k] = {
+      alignedHitAvg,
+      alignedMissAvg,
+      alignedDelta,
+      rawHitAvg: avgOrNull(f.rawHit),
+      rawMissAvg: avgOrNull(f.rawMiss),
+      windowsWithBoth,
+      verdict,
+      suggestedFactor,
+    };
   }
 
-  const recentMisses = recent
-    .filter(r => r.hit === false)
-    .sort((a, b) => b.t - a.t)
-    .slice(0, 20)
-    .map(r => ({
-      t: new Date(r.t).toISOString(),
-      series: r.series,
-      confidencePct: r.start,
-      direction: r.dir,
-      movePct: r.movePct,
-      paperPnl: r.paper ? r.paper.pnl : null,
-      feats: r.feats || null,
-    }));
-
-  const seriesOut = {};
-  for (const [s, t] of Object.entries(bySeries)) {
-    seriesOut[s] = { calls: t.n, hits: t.hits, miss: t.miss, hitRatePct: hitRatePct(t) };
-  }
-  const calibration = {};
-  for (const k of ['56-60', '61-70', '71-80', '81-100']) {
-    const t = buckets[k];
-    calibration[k] = t ? { calls: t.n, hits: t.hits, miss: t.miss, hitRatePct: hitRatePct(t) } : null;
+  const weightConsensus = {};
+  let overfitWarning = false;
+  for (const k of ['w0', 'w1', 'w2', 'w3']) {
+    const val = c => Number(c.weights && c.weights[k]);
+    const all = clientModels.map(val).filter(v => Number.isFinite(v));
+    const sufficient = clientModels.filter(c => Number(c.weights && c.weights.n) >= MIN_WINDOWS_FOR_CHANGE).map(val).filter(v => Number.isFinite(v));
+    const pool = sufficient.length ? sufficient : all;
+    const med = medianOf(pool);
+    const min = pool.length ? +Math.min(...pool).toFixed(4) : null;
+    const max = pool.length ? +Math.max(...pool).toFixed(4) : null;
+    const spread = (min != null && max != null) ? +(max - min).toFixed(4) : null;
+    const overfit = spread != null && spread > 1.0;
+    if (overfit) overfitWarning = true;
+    const pos = pool.filter(v => v > 0).length;
+    const neg = pool.filter(v => v < 0).length;
+    weightConsensus[k] = {
+      clients: pool.length,
+      sufficientSamples: sufficient.length,
+      median: med,
+      min,
+      max,
+      spread,
+      signAgreementPct: pool.length ? Math.round((Math.max(pos, neg) / pool.length) * 100) : null,
+      overfit,
+      suggestedWeight: med == null ? null : +(med * (overfit ? 0.5 : 1)).toFixed(4),
+    };
   }
 
   const reviewedWeights = {};
@@ -682,6 +946,83 @@ async function getPredictionReview(env, args) {
       try { model = JSON.parse(stored.value); } catch (_) { model = null; }
     }
     reviewedWeights[s] = model;
+  }
+
+  const holdoutValidation = {};
+  for (const s of SERIES) {
+    const m = reviewedWeights[s];
+    if (!m || !isFinite(Number(m.frozenAt))) continue;
+    const from = Number(m.frozenAt);
+    const until = Number(m.frozenUntil) || from + 3 * 86400000;
+    const mv = String(Number(m.version));
+    let calls = 0, hits = 0, highCalls = 0, highHits = 0, highWindows = 0;
+    for (const w of winList) {
+      if (w.series !== s) continue;
+      if (!(w.last >= from && w.first < until)) continue;
+      const v = w.models[mv];
+      if (!v) continue;
+      calls += Number(v.n) || 0;
+      hits += Number(v.hits) || 0;
+      for (const k of ['81-85', '86-90', '91-100']) {
+        const b = w.buckets[k];
+        if (b) { highCalls += Number(b.n) || 0; highHits += Number(b.hits) || 0; }
+      }
+      highWindows += 1;
+    }
+    const before = recent.filter(r => r.series === s && (r.hit === true || r.hit === false)
+      && r.t < from && isHighConfidence(r.start));
+    const highAcc = highCalls ? Math.round((highHits / highCalls) * 100) : null;
+    let verdict = 'insufficient';
+    if (highWindows >= MIN_WINDOWS_FOR_CHANGE && highAcc != null) {
+      verdict = highAcc >= 60 ? 'holds' : highAcc >= 50 ? 'weak' : 'luck';
+    }
+    holdoutValidation[s] = {
+      frozenAt: new Date(from).toISOString(),
+      until: new Date(until).toISOString(),
+      frozenWeights: { w0: m.w0, w1: m.w1, w2: m.w2, w3: m.w3 },
+      calls,
+      hits,
+      accuracyPct: hitRatePct({ n: calls, hits }),
+      highConfidenceCalls: highCalls,
+      highConfidenceHits: highHits,
+      highConfidenceWindows: highWindows,
+      highConfidenceAccuracyPct: highAcc,
+      inSampleHighConfidenceAccuracyPct: hitRatePct({ n: before.length, hits: before.filter(r => r.hit).length }),
+      verdict,
+      note: 'Judge only calls after frozenAt. 81%+ should stay near 60% or better; ~50% means the earlier result was luck.',
+    };
+  }
+
+  const recentMisses = recent
+    .filter(r => r.hit === false)
+    .sort((a, b) => b.t - a.t)
+    .slice(0, 20)
+    .map(r => ({
+      t: new Date(r.t).toISOString(),
+      series: r.series,
+      window: windowKey(r),
+      minuteInWindow: isFinite(r.min) ? Number(r.min) : null,
+      confidencePct: r.start,
+      confidenceBucket: confidenceBucket(r.start),
+      direction: r.dir,
+      movePct: r.movePct,
+      paperPnl: r.paper ? r.paper.pnl : null,
+      modelV: r.modelV || 0,
+      feats: r.feats || null,
+    }));
+
+  const seriesOut = {};
+  for (const [s, t] of Object.entries(bySeries)) {
+    const ws = winList.filter(w => w.series === s);
+    const mw = ws.filter(w => w.hits > w.miss);
+    seriesOut[s] = {
+      calls: t.n,
+      hits: t.hits,
+      miss: t.miss,
+      hitRatePct: hitRatePct(t),
+      windows: ws.length,
+      windowAccuracyPct: ws.length ? Math.round((mw.length / ws.length) * 100) : null,
+    };
   }
 
   return {
@@ -695,14 +1036,33 @@ async function getPredictionReview(env, args) {
       miss: totals.miss,
       accuracyPct: hitRatePct(totals),
       paperPnl: +totals.paper.toFixed(2),
+      ...windowSummary,
     },
     bySeries: seriesOut,
     calibrationByConfidence: calibration,
+    byMinute,
+    byWindowPhase,
+    byWindow,
     featureContrast: {
-      hits: { imb: avgOrNull(hitFeats.imb), yesMom: avgOrNull(hitFeats.yesMom), refMom: avgOrNull(hitFeats.refMom) },
-      miss: { imb: avgOrNull(missFeats.imb), yesMom: avgOrNull(missFeats.yesMom), refMom: avgOrNull(missFeats.refMom) },
-      note: 'Compare hit vs miss averages. A signal only has edge when its hit average is clearly better aligned with the voted direction than its miss average.',
+      hits: { imb: avgOrNull(recent.filter(r => r.hit === true && r.feats).map(r => Number(r.feats.imb)).filter(isFinite)),
+        yesMom: avgOrNull(recent.filter(r => r.hit === true && r.feats).map(r => Number(r.feats.yesMom)).filter(isFinite)),
+        refMom: avgOrNull(recent.filter(r => r.hit === true && r.feats).map(r => Number(r.feats.refMom)).filter(isFinite)) },
+      miss: { imb: avgOrNull(recent.filter(r => r.hit === false && r.feats).map(r => Number(r.feats.imb)).filter(isFinite)),
+        yesMom: avgOrNull(recent.filter(r => r.hit === false && r.feats).map(r => Number(r.feats.yesMom)).filter(isFinite)),
+        refMom: avgOrNull(recent.filter(r => r.hit === false && r.feats).map(r => Number(r.feats.refMom)).filter(isFinite)) },
+      note: 'Raw averages are shown for context; use featureSeparation (window-level, vote-aligned) to decide weights.',
     },
+    featureSeparation: {
+      ...featureSeparation,
+      note: 'aligned = feature * vote direction. Keep only features with a positive aligned delta across at least 20 windows.',
+      minWindowsForChange: MIN_WINDOWS_FOR_CHANGE,
+    },
+    weightConsensus: {
+      weights: weightConsensus,
+      overfitWarning,
+      note: 'Large spread or sign disagreement across clients means each fit its own small sample; prefer the median (or neutral) over any one client.',
+    },
+    holdoutValidation,
     recentMisses,
     holdAdvice: {
       calls: holds.rows.length,
@@ -713,17 +1073,18 @@ async function getPredictionReview(env, args) {
     dashboardWeights: clientModels.slice(-20),
     reviewedWeights,
     reviewChecklist: [
-      'Check calibration first: 56-60% calls should land near 50/50; 71%+ should be clearly above 60%.',
-      'Compare hit vs miss feature averages: if a signal does not separate hits from misses, its weight should shrink.',
-      'Read recent misses for repeated patterns (same direction, same minute of the window, same momentum sign).',
-      'Change weights only when a pattern repeats across at least 20 calls; smaller samples overfit.',
-      'Write the result back with submit_model_update for that series and a short note.',
+      'Count windows, not calls: require at least 20 independent 15m windows before changing a weight.',
+      'Use windowAccuracyPct and longestSameDirectionRun; nine aligned calls in one window are one correlated sample.',
+      'Keep a feature only when featureSeparation.alignedDelta > 0.05 over at least 20 windows; shrink small positives and drop non-positive deltas.',
+      'Check weightConsensus: a wide spread or sign disagreement is overfitting, so prefer the median or neutral weights.',
+      'Respect holdoutValidation: judge frozen weights only on calls after frozenAt; 81%+ near 60% holds, near 50% was luck.',
+      'Break results out by byMinute / byWindowPhase and 5-point confidence buckets before deciding.',
+      'Write the result back with submit_model_update; weights freeze for freezeDays so the next review is out-of-sample.',
     ],
-    howToWriteBack: 'submit_model_update({series, w0, w1, w2, w3, note}). Ranges: w0 -1.8..1.8, w1 -3.5..3.5, w2/w3 -2.5..2.5. The dashboard applies the newest version on its next load.',
-    dailyRoutine: 'Once a day: call get_prediction_review({days:1}), inspect the packet, then submit_model_update only when a signal is clearly miscalibrated. This is a Claude Desktop routine, not a server-side cron.',
+    howToWriteBack: 'submit_model_update({series, w0, w1, w2, w3, note, freezeDays}). Ranges: w0 -1.8..1.8, w1 -3.5..3.5, w2/w3 -2.5..2.5. Default freezeDays is 3.',
+    dailyRoutine: 'Once a day: call get_prediction_review({days:1}), read windows/consensus/holdout first, then submit_model_update only when a pattern repeats across at least 20 windows. The dashboard applies a newer version on its next load.',
   };
 }
-
 async function submitModelUpdate(env, args) {
   if (!env.VAULT) throw new Error('Vault not configured');
   const a = args || {};
@@ -737,16 +1098,26 @@ async function submitModelUpdate(env, args) {
   const hasWeight = ['w0', 'w1', 'w2', 'w3'].some(k => Number.isFinite(Number(a[k])));
   const note = String(a.note || '').slice(0, 500);
   if (!hasWeight && !note) throw new Error('Provide at least one weight (w0-w3) or a note.');
+  const freezeDays = Math.max(1, Math.min(14, Number(a.freezeDays) || 3));
+  const now = Date.now();
+  const freezeFrom = hasWeight ? now : (Number(prev.frozenAt) || now);
+  const freezeUntil = freezeFrom + freezeDays * 86400000;
 
-  const model = {
+  const weights = {
     w0: pick(a.w0, Number.isFinite(Number(prev.w0)) ? Number(prev.w0) : 0, -1.8, 1.8),
     w1: pick(a.w1, Number.isFinite(Number(prev.w1)) ? Number(prev.w1) : 1.8, -3.5, 3.5),
     w2: pick(a.w2, Number.isFinite(Number(prev.w2)) ? Number(prev.w2) : 0, -2.5, 2.5),
     w3: pick(a.w3, Number.isFinite(Number(prev.w3)) ? Number(prev.w3) : 0, -2.5, 2.5),
-    version: Date.now(),
-    updatedAt: new Date().toISOString(),
+  };
+  const model = {
+    ...weights,
+    version: now,
+    updatedAt: new Date(now).toISOString(),
     source: 'claude-desktop-review',
     note: note || String(prev.note || ''),
+    frozenAt: freezeFrom,
+    frozenUntil: freezeUntil,
+    frozenWeights: weights,
   };
 
   await env.VAULT.put(key, JSON.stringify(model), {
@@ -771,7 +1142,8 @@ async function submitModelUpdate(env, args) {
     series,
     model,
     appliedOnNextLoad: true,
-    note: 'The dashboard picks this up on its next load (or within 30s when a tab becomes visible).',
+    note: 'The dashboard picks this up on its next load (or within 30s when a tab becomes visible). Weights stay frozen for the holdout period so the next review is out-of-sample.',
+    frozenUntil: new Date(freezeUntil).toISOString(),
   };
 }
 
