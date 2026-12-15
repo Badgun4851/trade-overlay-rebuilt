@@ -1231,7 +1231,6 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     applyWindowLines();
     if (chartMode === 'candles') applySessionRange();
   }
-  }
 
   // Candles are a session view: keep only the current 15m window so the
   // candlestick chart opens on the live session instead of hours of old bars.
