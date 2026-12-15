@@ -311,12 +311,15 @@ export async function fetchCandlesticks(seriesTicker, marketTicker, startMs, end
       const close = num(p.close_dollars);
       const ts = num(c.end_period_ts);
       if (open == null || high == null || low == null || close == null || ts == null) return null;
+      // volume: total contracts traded in this candle (used for decision confidence)
+      const volume = num(c.volume_fp ?? c.volume ?? c.yes_volume ?? c.trade_volume) ?? 0;
       return {
         time: ts - 60,
         open: +(open * 100).toFixed(2),
         high: +(high * 100).toFixed(2),
         low: +(low * 100).toFixed(2),
         close: +(close * 100).toFixed(2),
+        volume: Math.max(0, Math.round(volume)),
       };
     })
     .filter(Boolean);
@@ -393,4 +396,5 @@ export async function orderV2({ ticker, side, count, cents, reduceOnly = false, 
 }
 
 export { kalshiGet };
+
 
