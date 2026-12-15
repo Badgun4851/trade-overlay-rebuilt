@@ -13,7 +13,7 @@ import {
 import { scalpEngine } from './scalper.js?v=7';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
 import { onQuote } from './bot.js?v=4';
-import { onLiveQuote } from './live.js?v=4';
+import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, syncLiveLimitInputs, isLiveArmed, getLiveLimits } from './live.js?v=6';
 import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
@@ -104,14 +104,12 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   const appUpdateBtn = document.getElementById('app-update');
   const appInstallStatus = document.getElementById('app-install-status');
 
-  // Trading panel DOM (scalp tab)
+  // Live bot panel DOM (scalp tab)
   const keyIdInput = document.getElementById('key-id');
   const keyFileInput = document.getElementById('key-file');
   const keyStatusEl = document.getElementById('key-status');
   const keyVerifyBtn = document.getElementById('key-verify');
   const keyForgetBtn = document.getElementById('key-forget');
-  const liveModeInput = document.getElementById('live-mode');
-  const paperModeInput = document.getElementById('paper-mode');
   const tradeAmountInput = document.getElementById('trade-amount');
   const placeOrderBtn = document.getElementById('place-order-btn');
   const tradeStatus = document.getElementById('trade-status');
@@ -1920,7 +1918,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           // Trade rule: predict settlement from first 3 candles + resting orders.
           // Scalp entries are paused while this rule is active.
           onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}` });
-          onLiveQuote(ob.bestYesBid, 0, windowInfo); // no new buys; still manage open position
+          onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Trade rule' }); // no new buys; still manage open position
         } else {
           // Scalp rule: also watch order volume min to avoid false readings.
           const noEntry = (!vol.over)
@@ -1938,14 +1936,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         }
 
         if (rule === 'scalp' && inCooldown) {
-          onLiveQuote(ob.bestYesBid, 0, windowInfo); // keep stop/target active in cooldown
+          onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Scalp rule' }); // keep stop/target active in cooldown
           const left = Math.max(1, Math.ceil((scalpCooldownUntil - Date.now()) / 1000));
           const el = document.getElementById('bot-status');
           if (el && !/holding/.test(el.textContent || '')) {
             el.textContent = `Paper bot: cooldown ${left}s (3 wrong predictions) - retrying.`;
           }
         } else if (rule === 'scalp') {
-          onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
+          onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { allowEntry: vol.over && !inCooldown, signedIn: liveSignedIn(), ruleName: 'Scalp rule' });
           // Don't emit scalp dip entries when volume is under min (false-reading guard).
           const signal = vol.over ? scalpEngine.tick(ob, windowInfo) : null;
           if (!vol.over) {
@@ -2544,212 +2542,228 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
   if (predWrongBtn) predWrongBtn.addEventListener('click', logManualMiss);
 
-  // ========== Trading panel ==========
-  function renderKeyStatus(msg, cls) {
-    if (!keyStatusEl) return;
-    const info = getTradingKeyInfo();
-    if (msg != null) {
-      keyStatusEl.textContent = msg;
-      keyStatusEl.className = 'key-status ' + (cls || '');
-      return;
-    }
-    if (info.hasKey && info.id) {
-      const kind = info.type === 'ed25519' ? 'Ed25519' : info.type === 'rsa' ? 'RSA' : 'key';
-      keyStatusEl.textContent = `Key loaded ✓ · ${info.id.slice(0, 8)}… (${kind}) — orders are signed in this browser.`;
-      keyStatusEl.className = 'key-status ok';
-    } else if (info.hasKey) {
-      keyStatusEl.textContent = 'Key file loaded — enter the API Key ID to enable live trading.';
-      keyStatusEl.className = 'key-status warn';
-    } else {
-      keyStatusEl.textContent = 'No key loaded — live trading off.';
-      keyStatusEl.className = 'key-status';
-    }
-    if (keyIdInput && info.id && !keyIdInput.value) keyIdInput.value = info.id;
+  // ========== Kalshi key (scalp/trade tab only; no key sign-in on graph) ==========
+  function localStorageKeyPemFallback() {
+    try { const raw = localStorage.getItem('kalshi_trade_key_v1'); return raw ? (JSON.parse(raw).pem || '') : ''; } catch (_) { return ''; }
   }
-
   async function handleKeyFile(file) {
     if (!file) return;
     try {
-      renderKeyStatus('Reading key…', 'warn');
+      renderKeyStatus('Reading key...', 'warn');
       const pem = await file.text();
-      const fromName = keyIdFromFilename(file.name);
+      const fromName = typeof keyIdFromFilename === 'function' ? keyIdFromFilename(file.name) : '';
       if (fromName && keyIdInput && !keyIdInput.value.trim()) keyIdInput.value = fromName;
       const id = (keyIdInput ? keyIdInput.value.trim() : '') || fromName;
       await setTradingKey(id, pem);
       renderKeyStatus();
       updateTradeStatus();
-      if (!id) {
-        renderKeyStatus('Key file loaded — enter the API Key ID (e.g. e5ef2326-…) to enable live trading.', 'warn');
-      }
+      if (!id) renderKeyStatus('Key file loaded - enter the API Key ID to enable live trading.', 'warn');
     } catch (e) {
-      console.error('Key load failed', e);
       renderKeyStatus('Key load failed: ' + e.message, 'bad');
     }
   }
-
-  if (keyFileInput) {
-    keyFileInput.addEventListener('change', (e) => handleKeyFile(e.target.files && e.target.files[0]));
-  }
-
-  if (keyIdInput) {
-    keyIdInput.addEventListener('change', async (e) => {
-      const id = e.target.value.trim();
-      const info = getTradingKeyInfo();
-      if (!info.hasKey) { renderKeyStatus(); return; }
-      try {
-        await setTradingKey(id, localStorageKeyPemFallback());
-        renderKeyStatus();
-        updateTradeStatus();
-      } catch (err) {
-        renderKeyStatus('Key error: ' + err.message, 'bad');
-      }
-    });
-  }
-
-  // Re-import helper: pull the stored PEM so changing the ID keeps the key.
-  function localStorageKeyPemFallback() {
+  if (keyFileInput) keyFileInput.addEventListener('change', (e) => handleKeyFile(e.target.files && e.target.files[0]));
+  if (keyIdInput) keyIdInput.addEventListener('change', async (e) => {
+    const id = e.target.value.trim();
+    const info = getTradingKeyInfo();
+    if (!info.hasKey) { renderKeyStatus(); return; }
+    try { await setTradingKey(id, localStorageKeyPemFallback()); renderKeyStatus(); updateTradeStatus(); }
+    catch (err) { renderKeyStatus('Key error: ' + err.message, 'bad'); }
+  });
+  if (keyVerifyBtn) keyVerifyBtn.addEventListener('click', async () => {
+    keyVerifyBtn.disabled = true;
+    const prev = keyVerifyBtn.textContent;
+    keyVerifyBtn.textContent = 'Checking…';
     try {
-      const raw = localStorage.getItem('kalshi_trade_key_v1');
-      return raw ? (JSON.parse(raw).pem || '') : '';
-    } catch (_) { return ''; }
-  }
-
-  if (keyVerifyBtn) {
-    keyVerifyBtn.addEventListener('click', async () => {
-      keyVerifyBtn.disabled = true;
-      const prev = keyVerifyBtn.textContent;
-      keyVerifyBtn.textContent = 'Checking…';
-      try {
-        const bal = await verifyTradingKey();
-        const cents = bal && bal.balance != null ? bal.balance : (bal && bal.portfolio_value != null ? bal.portfolio_value : null);
-        const money = cents != null ? `$${(Number(cents) / 100).toFixed(2)}` : 'ok';
-        renderKeyStatus(`Key verified ✓ — balance ${money}`, 'ok');
-      } catch (e) {
-        // Prefer the actionable hint (deleted key, ID/file mismatch, missing scope)
-        // over the raw Kalshi code. Fall back to the raw message for network errors.
-        renderKeyStatus(`Key check failed: ${e.hint || e.message}`, 'bad');
-      } finally {
-        keyVerifyBtn.disabled = false;
-        keyVerifyBtn.textContent = prev;
-      }
-    });
-  }
-
-  if (keyForgetBtn) {
-    keyForgetBtn.addEventListener('click', () => {
-      clearTradingKey();
-      if (keyIdInput) keyIdInput.value = '';
-      if (keyFileInput) keyFileInput.value = '';
-      liveTrading = false;
-      if (liveModeInput) liveModeInput.checked = false;
-      if (paperModeInput) paperModeInput.checked = true;
-      renderKeyStatus();
-      updateTradeStatus();
-    });
-  }
-
-  liveModeInput.addEventListener('change', (e) => {
-    liveTrading = e.target.checked;
-    if (liveTrading && !getTradingKeyInfo().hasKey) {
-      liveTrading = false;
-      e.target.checked = false;
-      renderKeyStatus('Upload your Kalshi private key before enabling live trading.', 'bad');
-      alert('Upload your Kalshi API key file (and enter the Key ID) before enabling live trading.');
+      const bal = await verifyTradingKey();
+      const cents = bal && bal.balance != null ? bal.balance : (bal && bal.portfolio_value != null ? bal.portfolio_value : null);
+      const money = cents != null ? `$${(Number(cents) / 100).toFixed(2)}` : 'ok';
+      renderKeyStatus('Key verified - balance ' + money, 'ok');
+    } catch (e) {
+      renderKeyStatus(`Key check failed: ${e.hint || e.message}`, 'bad');
+    } finally {
+      keyVerifyBtn.disabled = false;
+      keyVerifyBtn.textContent = prev;
     }
-    if (liveTrading) paperModeInput.checked = false;
-    updateTradeStatus();
+  });
+  if (keyForgetBtn) keyForgetBtn.addEventListener('click', () => {
+    clearTradingKey();
+    if (keyIdInput) keyIdInput.value = '';
+    if (keyFileInput) keyFileInput.value = '';
+    try { disarmLiveEngine(); } catch (_) {}
+    disarmLiveUi('Key cleared. Live bot disarmed.');
   });
 
-  paperModeInput.addEventListener('change', (e) => {
-    if (e.target.checked) liveTrading = false;
-    liveModeInput.checked = false;
-    updateTradeStatus();
-  });
+  // ========== Live bot panel (scalp/trade tab) ==========
+  const tradeBidMaxInput = document.getElementById('trade-bid-max');
+  const tradeDayMaxInput = document.getElementById('trade-day-max');
+  const armLiveBtn = document.getElementById('arm-live-btn');
+  const emergencyStopBtn = document.getElementById('emergency-stop-btn');
+  const resetLimitBtn = document.getElementById('reset-limit-btn');
+
+  const LIVE_LIMITS_KEY = 'kalshi_live_limits_v1';
+  const LIVE_DAY_KEY = 'kalshi_live_day_v1';
+  let /*liveArmed state in engine*/
+  let liveDay = { day: new Date().toDateString(), spent: 0 };
+
+  function loadLiveDay() {
+    try {
+      const d = JSON.parse(localStorage.getItem(LIVE_DAY_KEY) || 'null');
+      if (d && d.day === new Date().toDateString()) liveDay = { day: d.day, spent: Number(d.spent) || 0 };
+      else liveDay = { day: new Date().toDateString(), spent: 0 };
+    } catch { liveDay = { day: new Date().toDateString(), spent: 0 }; }
+  }
+  function saveLiveDay() { try { localStorage.setItem(LIVE_DAY_KEY, JSON.stringify(liveDay)); } catch {} }
+  function loadLiveLimits() {
+    try {
+      const l = JSON.parse(localStorage.getItem(LIVE_LIMITS_KEY) || 'null');
+      if (l) {
+        if (tradeBidMaxInput) tradeBidMaxInput.value = String(l.bid ?? 5);
+        if (tradeDayMaxInput) tradeDayMaxInput.value = String(l.day ?? 25);
+      }
+    } catch {}
+  }
+  function saveLiveLimits() {
+    try {
+      const bid = Math.max(1, num(tradeBidMaxInput && tradeBidMaxInput.value, 5));
+      const day = Math.max(1, num(tradeDayMaxInput && tradeDayMaxInput.value, 25));
+      localStorage.setItem(LIVE_LIMITS_KEY, JSON.stringify({ bid, day }));
+    } catch {}
+  }
+  function liveLimits() {
+    return {
+      bid: Math.max(1, num(tradeBidMaxInput && tradeBidMaxInput.value, 5)),
+      day: Math.max(1, num(tradeDayMaxInput && tradeDayMaxInput.value, 25)),
+    };
+  }
+  function num(v, d) { const n = parseFloat(v); return Number.isFinite(n) ? n : d; }
+  function liveSignedIn() { try { return !!(authApi && authApi.hasAccess && authApi.hasAccess()); } catch { return false; } }
+  function activeRuleName() { return getActiveRule() === 'trade' ? 'Trade rule' : 'Scalp rule'; }
+
+  function renderKeyStatus(msg, cls) {
+    if (!keyStatusEl) return;
+    const info = typeof getTradingKeyInfo === 'function' ? getTradingKeyInfo() : { hasKey: false, id: null };
+    const base = !liveSignedIn()
+      ? 'Sign in to use live bot.'
+      : (info.hasKey ? 'Stored Kalshi key ready' + (info.id ? ' · ' + String(info.id).slice(0,8) + '...' : '') + '.' : 'No stored Kalshi key found in this browser.');
+    keyStatusEl.textContent = msg || base;
+    keyStatusEl.className = 'key-status ' + (cls || (info.hasKey && liveSignedIn() ? 'ok' : 'warn'));
+  }
 
   function updateTradeStatus() {
-    const info = getTradingKeyInfo();
-    const keyStr = info.hasKey ? (info.id ? `Key ✓ ${info.id.slice(0, 8)}…` : 'Key ✓ (no ID)') : 'No key';
-    const mode = liveTrading ? 'LIVE' : 'PAPER';
-    tradeStatus.textContent = `${mode} | ${keyStr}`;
-    tradeStatus.className = liveTrading ? 'trade-live' : 'trade-paper';
+    const lim = liveLimits();
+    const engine = typeof getLiveLimits === 'function' ? getLiveLimits() : { daySpent: 0 };
+    const info = typeof getTradingKeyInfo === 'function' ? getTradingKeyInfo() : { hasKey: false };
+    const signed = liveSignedIn();
+    const rule = activeRuleName();
+    const armed = typeof isLiveArmed === 'function' ? isLiveArmed() : false;
+    let text;
+    let cls = 'trade-status ';
+    if (!signed) { text = 'Live off · sign in required · ' + rule + ' selected'; cls += 'trade-paper'; }
+    else if (!info.hasKey) { text = 'Live off · no stored key · ' + rule + ' selected'; cls += 'trade-paper'; }
+    else if (!armed) { text = 'Live off · ' + rule + ' active · spent $' + Number(engine.daySpent||0).toFixed(2) + '/$' + lim.day.toFixed(2); cls += 'trade-paper'; }
+    else { text = `LIVE ARMED · ${rule} active · spent $${Number(engine.daySpent||0).toFixed(2)}/$${lim.day.toFixed(2)} · bid max $${lim.bid.toFixed(2)}`; cls += 'trade-live'; }
+    if (tradeStatus) { tradeStatus.textContent = text; tradeStatus.className = cls; }
+    if (armLiveBtn) armLiveBtn.textContent = armed ? 'Armed (live)' : 'Arm live bot';
+    renderKeyStatus();
   }
+
+  function disarmLiveUi(reason) {
+    /*liveArmed state in engine*/
+    updateTradeStatus();
+    if (reason && keyStatusEl) {
+      keyStatusEl.textContent = reason;
+      keyStatusEl.className = 'key-status warn';
+    }
+  }
+
+  function resetLiveLimitsUi() {
+    if (!liveSignedIn()) { alert('Sign in to reset limits.'); return; }
+    const bid = prompt('Max $ per bid (per trade):', String(liveLimits().bid));
+    if (bid == null) return;
+    const day = prompt('Max $ to bid for the day:', String(liveLimits().day));
+    if (day == null) return;
+    const bidN = Math.max(1, num(bid, 5));
+    const dayN = Math.max(1, num(day, 25));
+    if (tradeBidMaxInput) tradeBidMaxInput.value = String(bidN);
+    if (tradeDayMaxInput) tradeDayMaxInput.value = String(dayN);
+    saveLiveLimits();
+    resetLiveLimitsEngine(bidN, dayN);
+    disarmLiveUi('Limits reset. Review the inputs, then arm live bot when ready.');
+  }
+
+  async function armLiveBot() {
+    if (isLiveArmed()) { disarmLiveEngine(); disarmLiveUi('Live bot disarmed.'); return; }
+    if (!liveSignedIn()) { alert('Sign in to use the live bot.'); updateTradeStatus(); return; }
+    let info = typeof getTradingKeyInfo === 'function' ? getTradingKeyInfo() : { hasKey: false };
+    if (!info.hasKey && typeof loadTradingKey === 'function') {
+      try { await loadTradingKey(); } catch (_) {}
+      info = getTradingKeyInfo();
+    }
+    if (!info.hasKey) {
+      alert('No stored Kalshi key found in this browser. Live key entry was removed from this page; use a browser that already has the key stored.');
+      renderKeyStatus('No stored Kalshi key found in this browser.', 'bad');
+      return;
+    }
+    saveLiveLimits();
+    const lim = liveLimits();
+    setLiveLimits(lim.bid, lim.day);
+    const engine = getLiveLimits();
+    if (Number(engine.daySpent || 0) >= lim.day) {
+      alert('Daily max already reached. Use Reset limit to set a new day max.');
+      return;
+    }
+    const ok = prompt(`REAL MONEY. Arm live bot?\nRule: ${activeRuleName()}\nMax per bid: $${lim.bid.toFixed(2)}\nMax per day: $${lim.day.toFixed(2)}\nSpent today: $${Number(engine.daySpent||0).toFixed(2)}\n\nType ARM to continue.`);
+    if (ok !== 'ARM') return;
+    armLive();
+    updateTradeStatus();
+    renderKeyStatus(`LIVE ARMED · following ${activeRuleName()} · emergency shut off stops new entries.`, 'warn');
+  }
+
+  if (armLiveBtn) armLiveBtn.addEventListener('click', armLiveBot);
+  if (emergencyStopBtn) emergencyStopBtn.addEventListener('click', () => { disarmLiveEngine(); disarmLiveUi('Emergency shut off: live bot disarmed. No new entries.'); });
+  if (resetLimitBtn) resetLimitBtn.addEventListener('click', resetLiveLimitsUi);
+  if (tradeBidMaxInput) tradeBidMaxInput.addEventListener('change', () => { saveLiveLimits(); updateTradeStatus(); });
+  if (tradeDayMaxInput) tradeDayMaxInput.addEventListener('change', () => { saveLiveLimits(); updateTradeStatus(); });
+
+  // Keep old names harmless if referenced elsewhere
+  const liveModeInput = { checked: false, addEventListener(){} };
+  const paperModeInput = { checked: true, addEventListener(){} };
 
   async function placeOrder() {
-    if (!currentTicker || !orderbook) {
-      alert('No market loaded yet.');
-      return;
-    }
-
-    const amount = parseFloat(tradeAmountInput.value);
-    if (!isFinite(amount) || amount <= 0) {
-      alert('Enter a valid trade amount.');
-      return;
-    }
-
+    if (!liveSignedIn()) { alert('Sign in to use live bot.'); return; }
+    if (!isLiveArmed()) { alert('Arm live bot first.'); return; }
+    if (!currentTicker || !orderbook) { alert('No market loaded yet.'); return; }
+    const info = getTradingKeyInfo();
+    if (!info.hasKey) { alert('No stored Kalshi key found in this browser.'); return; }
+    saveLiveLimits();
+    const lim = liveLimits(); setLiveLimits(lim.bid, lim.day);
+    const engine = getLiveLimits();
+    const remaining = Math.max(0, lim.day - Number(engine.daySpent || 0));
+    const amount = Math.min(parseFloat(tradeAmountInput.value), lim.bid, remaining);
+    if (!isFinite(amount) || amount <= 0) { alert('Enter a valid amount within bid/day limits.'); return; }
     const yesPct = orderbook.yesPct();
-    if (yesPct == null) {
-      alert('No Kalshi price available.');
-      return;
-    }
-
-    // Determine side: buy YES if undervalued, buy NO if overvalued
+    if (yesPct == null) { alert('No Kalshi price available.'); return; }
     const side = yesPct < 50 ? 'yes' : 'no';
-    const maxPriceCents = side === 'yes' ? Math.round(yesPct) : Math.round(100 - yesPct);
-
-    // Estimate contracts: amount dollars / price cents
     const pricePerContract = side === 'yes' ? yesPct : (100 - yesPct);
     const count = Math.floor(amount * 100 / pricePerContract);
-    if (count <= 0) {
-      alert('Amount too small for 1 contract at this price.');
-      return;
-    }
-
-    const confirmMsg = liveTrading
-      ? `PLACE LIVE ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`
-      : `PAPER ORDER:\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount}\nMarket: ${currentTicker}`;
-
-    if (liveTrading) {
-      const resp = prompt(confirmMsg);
-      if (resp !== 'CONFIRM') {
-        tradeStatus.textContent = 'Live order cancelled.';
-        return;
-      }
-    } else {
-      alert(confirmMsg);
-    }
-
-    if (liveTrading) {
-      if (!getTradingKeyInfo().hasKey) {
-        alert('No Kalshi key loaded. Upload your private key file first.');
-        return;
-      }
-      try {
-        placeOrderBtn.disabled = true;
-        placeOrderBtn.textContent = 'Placing…';
-        const result = await placeOrderLive({
-          ticker: currentTicker,
-          side,
-          count,
-          maxPriceCents,
-        });
-        const order = result && (result.order || result);
-        const oid = order && order.order_id ? ` ${order.order_id}` : '';
-        tradeStatus.textContent = `LIVE ORDER PLACED${oid}`;
-        placeOrderBtn.textContent = 'Place Live Order';
-        placeOrderBtn.disabled = false;
-      } catch (e) {
-        console.error('Order error', e);
-        tradeStatus.textContent = 'ORDER FAILED: ' + e.message;
-        placeOrderBtn.textContent = 'Place Live Order';
-        placeOrderBtn.disabled = false;
-      }
-    } else {
-      tradeStatus.textContent = `Paper order logged: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}¢`;
+    if (count <= 0) { alert('Amount too small for 1 contract at this price.'); return; }
+    const resp = prompt(`PLACE LIVE ORDER (${activeRuleName()}):\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount.toFixed(2)} (bid max $${lim.bid.toFixed(2)}, day left $${remaining.toFixed(2)})\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`);
+    if (resp !== 'CONFIRM') { if (tradeStatus) tradeStatus.textContent = 'Live order cancelled.'; return; }
+    try {
+      if (tradeStatus) tradeStatus.textContent = 'Placing order...';
+      const res = await placeKalshiOrder(currentTicker, side, count, Math.ceil(pricePerContract));
+      liveDay.spent = +(liveDay.spent + amount).toFixed(2);
+      saveLiveDay();
+      if (tradeStatus) tradeStatus.textContent = `Order placed: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}¢ (${res.status || 'ok'})`;
+      updateTradeStatus();
+    } catch (e) {
+      if (tradeStatus) tradeStatus.textContent = `Order failed: ${e.message}`;
+      alert(`Order failed: ${e.message}`);
     }
   }
 
-  placeOrderBtn.addEventListener('click', placeOrder);
-
+  if (placeOrderBtn) placeOrderBtn.addEventListener('click', placeOrder);
   // ========== Tabs ==========
   tabBtns.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -2917,10 +2931,18 @@ window.addEventListener('beforeinstallprompt', (e) => {
   loadRemoteModel();
   setTimeout(() => syncJournal(true), 5000);
   updateTradeStatus();
+  setInterval(updateTradeStatus, 1500);
+  window.__updateTradeStatus = updateTradeStatus;
+  try {
+    authApi.onAccess(() => {
+      if (!liveSignedIn()) { try { disarmLiveEngine(); } catch (_) {} }
+      try { updateTradeStatus(); } catch (_) {}
+    });
+  } catch (_) {}
   initAuth().catch((e) => console.error('Auth init failed', e));
   loadTradingKey()
     .then(() => { renderKeyStatus(); updateTradeStatus(); })
-    .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored — upload it again.', 'bad'); });
+      .catch((e) => { console.error('Key restore failed', e); renderKeyStatus('Saved key could not be restored - upload it again.', 'bad'); });
 
 })();
 
