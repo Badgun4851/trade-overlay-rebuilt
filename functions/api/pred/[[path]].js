@@ -69,6 +69,10 @@ function cleanRow(r, series) {
     dir: r.dir === 'spike' || r.dir === 'drop' ? r.dir : null,
     hit: typeof r.hit === 'boolean' ? r.hit : null,
     movePct: numOrNull(r.movePct),
+    win: r.win ? String(r.win).slice(0, 60) : null,
+    min: numOrNull(r.min),
+    modelV: numOrNull(r.modelV) || 0,
+    frozen: r.frozen === true,
     paper: r.paper && numOrNull(r.paper.pnl) != null ? { pnl: numOrNull(r.paper.pnl) } : null,
     feats,
   };
@@ -77,13 +81,63 @@ function cleanRow(r, series) {
 function cleanBuckets(b) {
   const src = b && typeof b === 'object' ? b : {};
   const out = {};
-  for (const k of ['56-60', '61-70', '71-80', '81-100']) {
+  for (const k of ['56-60', '61-65', '66-70', '71-75', '76-80', '81-85', '86-90', '91-100']) {
     const v = src[k];
     if (!v || typeof v !== 'object') continue;
     out[k] = {
       n: Math.max(0, Math.round(numOrNull(v.n) || 0)),
       hits: Math.max(0, Math.round(numOrNull(v.hits) || 0)),
       miss: Math.max(0, Math.round(numOrNull(v.miss) || 0)),
+    };
+  }
+  return out;
+}
+
+function cleanWindows(w) {
+  const src = w && typeof w === 'object' ? w : {};
+  const out = {};
+  for (const key of Object.keys(src).slice(-120)) {
+    const v = src[key] && typeof src[key] === 'object' ? src[key] : null;
+    if (!v) continue;
+    const mins = {};
+    for (const [m, mv] of Object.entries(v.mins || {})) {
+      if (!/^\d{1,2}$/.test(m) || Number(m) > 14 || !mv || typeof mv !== 'object') continue;
+      mins[m] = {
+        n: Math.max(0, Math.round(numOrNull(mv.n) || 0)),
+        hits: Math.max(0, Math.round(numOrNull(mv.hits) || 0)),
+      };
+    }
+    const buckets = {};
+    for (const k of ['56-60', '61-65', '66-70', '71-75', '76-80', '81-85', '86-90', '91-100']) {
+      const bv = v.buckets && v.buckets[k];
+      if (!bv || typeof bv !== 'object') continue;
+      buckets[k] = {
+        n: Math.max(0, Math.round(numOrNull(bv.n) || 0)),
+        hits: Math.max(0, Math.round(numOrNull(bv.hits) || 0)),
+      };
+    }
+    const models = {};
+    for (const [mv, val] of Object.entries(v.models || {})) {
+      if (!/^\d{1,13}$/.test(mv) || !val || typeof val !== 'object') continue;
+      models[mv] = {
+        n: Math.max(0, Math.round(numOrNull(val.n) || 0)),
+        hits: Math.max(0, Math.round(numOrNull(val.hits) || 0)),
+      };
+    }
+    out[String(key).slice(0, 60)] = {
+      s: SERIES.has(v.s) ? v.s : null,
+      n: Math.max(0, Math.round(numOrNull(v.n) || 0)),
+      hits: Math.max(0, Math.round(numOrNull(v.hits) || 0)),
+      miss: Math.max(0, Math.round(numOrNull(v.miss) || 0)),
+      votes: {
+        spike: Math.max(0, Math.round(numOrNull(v.votes && v.votes.spike) || 0)),
+        drop: Math.max(0, Math.round(numOrNull(v.votes && v.votes.drop) || 0)),
+      },
+      mins,
+      buckets,
+      models,
+      first: numOrNull(v.first) || 0,
+      last: numOrNull(v.last) || 0,
     };
   }
   return out;
@@ -205,6 +259,7 @@ export async function onRequest(context) {
           paper: numOrNull(body.counts.paper),
         } : null,
         daily: cleanDaily(body.daily),
+        windows: cleanWindows(body.windows),
         log,
         holds: cleanHolds(body.holds),
         updatedAt: now,
