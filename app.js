@@ -720,7 +720,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     w.last = Math.max(w.last || 0, ts || Date.now());
     const keys = Object.keys(predModel.windows).sort((a, b) =>
       (predModel.windows[a].last || 0) - (predModel.windows[b].last || 0));
-    while (keys.length > 120) delete predModel.windows[keys.shift()];
+    while (keys.length > 80) delete predModel.windows[keys.shift()];
   }
 
   // Rebuild window roll-ups from the visible log once, for calls made before
