@@ -295,7 +295,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   const PRED_LOG_MAX = 600;
   const PRED_MOVE_EPS = 0.00005; // ignore moves under 0.005%
   const PRED_MIN_PCT = 55;       // ignore 55% and below (no edge)
-  const MODEL_VERSION = 2;       // bump when the feature set changes
+  const MODEL_VERSION = 3;       // v3: window-level review, finer buckets, holdout tags
   const SYNC_URL = '/api/pred/journal';
   const REMOTE_MODEL_URL = '/api/pred/model';
 
@@ -344,10 +344,11 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         pending: Array.isArray(m.pending) ? m.pending : [],
         log: Array.isArray(m.log) ? m.log : [],
         daily: (m.daily && typeof m.daily === 'object') ? m.daily : {},
+        windows: (m.windows && typeof m.windows === 'object') ? m.windows : {},
         modelApplied: (m.modelApplied && typeof m.modelApplied === 'object') ? m.modelApplied : {},
       };
     }
-    return { bias: {}, weights: {}, pending: [], log: [], daily: {}, modelApplied: {} };
+    return { bias: {}, weights: {}, pending: [], log: [], daily: {}, windows: {}, modelApplied: {} };
   }
 
   function savePredModel() {
@@ -441,6 +442,10 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         dir: r.dir,
         hit: r.hit,
         movePct: r.movePct,
+        win: r.win || null,
+        min: r.min != null ? r.min : null,
+        modelV: r.modelV || 0,
+        frozen: !!r.frozen,
         paper: null,
         feats: r.feats || (r.imbalance != null ? { imb: r.imbalance, yesMom: 0, refMom: 0 } : null),
       }));
@@ -451,6 +456,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         weights: modelWeights(currentSeries),
         counts: predCounts(),
         daily: Object.fromEntries(Object.entries(predModel.daily || {}).map(([d, v]) => [d, { ...v, paper: 0 }])),
+        windows: predModel.windows || {},
         log: rows,
         holds: getHolds(),
       };
@@ -514,6 +520,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       predModel.modelApplied[series] = Number(m.version);
       predModel.modelReviewedAt = m.updatedAt || new Date(Number(m.version)).toISOString();
       predModel.modelNote = m.note || '';
+      predModel.frozenUntil = Number(m.frozenUntil) || 0;
+      predModel.frozenWeights = m.frozenWeights || null;
       savePredModel();
       renderPredStats();
       renderSyncStatus();
@@ -645,6 +653,9 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   // Online logistic update. Wrong calls take a much bigger step than right ones,
   // so the model is retrained mainly by its mistakes (all three signal weights).
   function trainWeights(series, feats, y, wrong) {
+    // A reviewed model is frozen for its holdout window so out-of-sample calls
+    // can be judged fairly. Scoring still happens; only learning pauses.
+    if (predModel.frozenUntil && Date.now() < predModel.frozenUntil) return;
     const w = modelWeights(series);
     const [x1, x2, x3] = featureVec(feats);
     const p = 1 / (1 + Math.exp(-(w.w0 + w.w1 * x1 + w.w2 * x2 + w.w3 * x3)));
@@ -666,11 +677,63 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     predModel.bias[series] = +clampNum(w.w0, -1.2, 1.2).toFixed(4);
   }
 
+  const PRED_CONF_BUCKETS = ['56-60', '61-65', '66-70', '71-75', '76-80', '81-85', '86-90', '91-100'];
   function confidenceBucket(pct) {
     if (pct <= 60) return '56-60';
-    if (pct <= 70) return '61-70';
-    if (pct <= 80) return '71-80';
-    return '81-100';
+    if (pct <= 65) return '61-65';
+    if (pct <= 70) return '66-70';
+    if (pct <= 75) return '71-75';
+    if (pct <= 80) return '76-80';
+    if (pct <= 85) return '81-85';
+    if (pct <= 90) return '86-90';
+    return '91-100';
+  }
+
+  // One row per 15m market window. Six-second calls are not independent, so the
+  // review counts windows (not calls) and keeps the minute/direction pattern.
+  function trackWindow(series, win, min, pct, hit, dir, modelV, ts) {
+    if (!win) return;
+    const key = String(win).slice(0, 60);
+    const w = predModel.windows[key] || (predModel.windows[key] = {
+      s: series, n: 0, hits: 0, miss: 0, votes: { spike: 0, drop: 0 }, mins: {}, buckets: {}, models: {},
+      first: ts || Date.now(), last: ts || Date.now(),
+    });
+    w.s = series;
+    w.n += 1;
+    if (hit) w.hits += 1; else w.miss += 1;
+    const d = dir === 'drop' ? 'drop' : 'spike';
+    w.votes[d] = (w.votes[d] || 0) + 1;
+    if (isFinite(min)) {
+      const k = String(Math.max(0, Math.min(14, Math.floor(min))));
+      const m = w.mins[k] || (w.mins[k] = { n: 0, hits: 0 });
+      m.n += 1;
+      if (hit) m.hits += 1;
+    }
+    const bk = confidenceBucket(pct);
+    const wb = w.buckets[bk] || (w.buckets[bk] = { n: 0, hits: 0 });
+    wb.n += 1;
+    if (hit) wb.hits += 1;
+    const mv = String(modelV || 0);
+    const mm = w.models[mv] || (w.models[mv] = { n: 0, hits: 0 });
+    mm.n += 1;
+    if (hit) mm.hits += 1;
+    w.last = Math.max(w.last || 0, ts || Date.now());
+    const keys = Object.keys(predModel.windows).sort((a, b) =>
+      (predModel.windows[a].last || 0) - (predModel.windows[b].last || 0));
+    while (keys.length > 120) delete predModel.windows[keys.shift()];
+  }
+
+  // Rebuild window roll-ups from the visible log once, for calls made before
+  // window tagging existed. Time-bucketed keys approximate the 15m market.
+  function backfillWindows() {
+    if (predModel.windowsBackfilled) return;
+    for (const r of (predModel.log || []).slice().reverse()) {
+      if (r.hit !== true && r.hit !== false) continue;
+      const win = r.win || ('auto:' + Math.floor(r.t / 900000));
+      trackWindow(r.series || currentSeries, win, r.min, r.start, r.hit, r.dir, r.modelV, r.t);
+    }
+    predModel.windowsBackfilled = true;
+    savePredModel();
   }
 
   // Compact all-time daily roll-up so the daily review can cover more than the
@@ -761,11 +824,20 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       entryYesPct: entryYesPct != null ? +entryYesPct.toFixed(1) : null,
       paper,
       movePct: movePct == null ? null : +movePct.toFixed(4),
+      win: snap.win || (windowInfo && windowInfo.ticker) || null,
+      min: snap.min != null ? snap.min : (windowInfo && windowInfo.startMs
+        ? +Math.max(0, Math.min(14.99, (Date.now() - windowInfo.startMs) / 60000)).toFixed(2) : null),
+      modelV: snap.modelV || 0,
+      frozen: !!(predModel.frozenUntil && Date.now() < predModel.frozenUntil),
       manual: !!manual,
     });
     predModel.log = predModel.log.slice(0, PRED_LOG_MAX);
     if (hit === false) maybeTripScalpCooldown();
-    if (hit != null) trackDaily(series, pct, hit, paper);
+    if (hit != null) {
+      trackDaily(series, pct, hit, paper);
+      trackWindow(series, snap.win || (windowInfo && windowInfo.ticker) || ('auto:' + Math.floor(Date.now() / 900000)),
+        snap.min, pct, hit, dir, snap.modelV || 0, Date.now());
+    }
     if (hit === false) lastMissUntil = Date.now() + 5000;
   }
 
@@ -1445,6 +1517,10 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         feats: buildFeatures(predImbalance),
         ref: binancePrice,
         yesPct: orderbook ? orderbook.yesPct() : null,
+        win: windowInfo && windowInfo.ticker ? windowInfo.ticker : currentTicker,
+        min: windowInfo && windowInfo.startMs
+          ? +Math.max(0, Math.min(14.99, (now - windowInfo.startMs) / 60000)).toFixed(2) : null,
+        modelV: (predModel.modelApplied && predModel.modelApplied[currentSeries]) || 0,
       });
       if (predModel.pending.length > 24) predModel.pending.shift();
       savePredModel();
@@ -2825,6 +2901,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
   onHoldDone(() => syncJournal());
   replayHistory();
   backfillDaily();
+  backfillWindows();
   restoreHist();
   createChart();
   updateModeButton();
