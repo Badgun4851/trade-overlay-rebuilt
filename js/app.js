@@ -9,7 +9,7 @@
   getTradingKeyInfo,
   keyIdFromFilename,
   verifyTradingKey,
-} from './kalshi.js?v=9';
+} from './kalshi.js?v=10';
 import { scalpEngine } from './scalper.js?v=7';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
 import { onQuote } from './bot.js?v=3';
@@ -240,17 +240,30 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     const bidPct = total > 0 ? bids / total : 0.5;
     const bookScore = (bidPct - 0.5) * 2; // -1..1
     const candleScore = (up - down) + Math.max(-2, Math.min(2, momentum / 2));
-    const score = candleScore + bookScore;
+    const vol = volumeSignal(ob);
+    // Volume is a confidence factor (same for both rules): over min = +confirm, under min = -false-reading risk.
+    const score = candleScore + bookScore + (vol.score * 0.75);
+    const volTag = vol.over ? `VOL+ ${vol.vol}/${vol.min}` : `VOL- ${vol.vol}/${vol.min} (low vol risk)`;
     let side = 'WAIT';
-    let reason = `waiting for first 3 candles (${have}/${need})`;
+    let reason = `waiting for first 3 candles (${have}/${need}) | ${volTag}`;
     if (have >= 3) {
-      if (score >= 1.2) { side = 'YES'; reason = `first 3 candles + resting orders lean YES (up ${up}/3, book ${(bidPct*100).toFixed(0)}% YES)`; }
-      else if (score <= -1.2) { side = 'NO'; reason = `first 3 candles + resting orders lean NO (down ${down}/3, book ${(bidPct*100).toFixed(0)}% YES)`; }
-      else { side = 'NEUTRAL'; reason = `mixed signal after 3 candles (up ${up}/3, book ${(bidPct*100).toFixed(0)}% YES)`; }
+      if (!vol.over) {
+        side = 'NEUTRAL';
+        reason = `low order volume (${vol.vol} < ${vol.min}) - false-reading risk, wait | up ${up}/3, book ${(bidPct*100).toFixed(0)}% YES`;
+      } else if (score >= 1.5) {
+        side = 'YES';
+        reason = `first 3 candles + resting orders lean YES (up ${up}/3, book ${(bidPct*100).toFixed(0)}% YES, ${volTag})`;
+      } else if (score <= -1.5) {
+        side = 'NO';
+        reason = `first 3 candles + resting orders lean NO (down ${down}/3, book ${(bidPct*100).toFixed(0)}% YES, ${volTag})`;
+      } else {
+        side = 'NEUTRAL';
+        reason = `mixed signal after 3 candles (up ${up}/3, book ${(bidPct*100).toFixed(0)}% YES, ${volTag})`;
+      }
     } else if (have > 0) {
-      reason = `reading first 3 candles (${have}/3) · up ${up} down ${down} · book ${(bidPct*100).toFixed(0)}% YES`;
+      reason = `reading first 3 candles (${have}/3) - up ${up} down ${down} - book ${(bidPct*100).toFixed(0)}% YES | ${volTag}`;
     }
-    return { side, reason, have, need, up, down, bidPct, score, momentum };
+    return { side, reason, have, need, up, down, bidPct, score, momentum, vol };
   }
 
   // Chart history (survives refresh) + line/candlestick mode
@@ -258,6 +271,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   const MODE_KEY = 'kalshi_chart_mode_v1';
   const CANDLE_MAX = 720;        // 12h of 1-minute candles
   let candlesSeries = null;
+  let volumeSeries = null;
   let yesCandles = [];           // {time, open, high, low, close} in YES %
   let chartMode = (() => {
     try { return localStorage.getItem(MODE_KEY) === 'candles' ? 'candles' : 'line'; }
@@ -891,6 +905,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   // ========== Chart setup ==========
   function createChart() {
     if (chart) chart.remove();
+    volumeSeries = null;
 
     chart = LightweightCharts.createChart(chartContainer, {
       layout: {
@@ -941,18 +956,17 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     });
 
     // YES % candlesticks (right scale, 0-100) â€” one bar per minute. Palette
-    // matches the glimmer-dime chart: Binance green up, red down, visible
-    // borders and wicks plus gold high/low linings.
+    // YES % candlesticks (right scale, 0-100) one bar per minute.
+    // Blue when YES is leading/up, red when down.
     candlesSeries = chart.addCandlestickSeries({
-      upColor: '#0ecb81',
+      upColor: '#2f7bff',
       downColor: '#f6465d',
-      borderUpColor: '#0ecb81',
+      borderUpColor: '#2f7bff',
       borderDownColor: '#f6465d',
       borderVisible: true,
-      wickUpColor: '#0ecb81',
+      wickUpColor: '#2f7bff',
       wickDownColor: '#f6465d',
-      // Red dashed last-price line + % label live inside the plot pane, so the
-      // current candle level is readable without hovering over the bars.
+      // Red dashed last-price line + % label live inside the plot pane.
       priceLineVisible: true,
       priceLineColor: '#f6465d',
       priceLineWidth: 1,
@@ -960,6 +974,19 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       lastValueVisible: true,
       priceScaleId: 'right',
       visible: chartMode === 'candles',
+    });
+
+    // Total order/contract volume per candle (histogram at bottom of price pane).
+    volumeSeries = chart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'vol',
+      lastValueVisible: false,
+      priceLineVisible: false,
+      visible: chartMode === 'candles',
+    });
+    chart.priceScale('vol').applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0 },
+      borderVisible: false,
     });
 
     // Glimmer-style linings: gold H/L markers on the live candleâ€¦
@@ -1145,6 +1172,53 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     }
   }
 
+  function volumeData() {
+    const min = volumeMinThreshold();
+    return (yesCandles || []).map(c => {
+      const up = Number(c.close) >= Number(c.open);
+      const v = Math.max(0, Number(c.volume) || 0);
+      const over = v >= min;
+      // Volume factor: over min = green (+), under min = dark red (-).
+      const color = over
+        ? (up ? 'rgba(0,200,83,0.70)' : 'rgba(0,150,70,0.60)')
+        : 'rgba(139,0,0,0.75)';
+      return { time: c.time, value: v, color };
+    });
+  }
+
+  function totalOrderVolume() {
+    const last = (yesCandles || [])[yesCandles.length - 1];
+    return last ? Math.max(0, Number(last.volume) || 0) : 0;
+  }
+
+  function volumeMinThreshold() {
+    const vals = (yesCandles || []).map(c => Math.max(0, Number(c.volume) || 0)).filter(v => v > 0);
+    if (vals.length < 3) return 20;
+    const sorted = vals.slice().sort((a,b)=>a-b);
+    const mid = Math.floor(sorted.length / 2);
+    const median = sorted.length % 2 ? sorted[mid] : (sorted[mid-1] + sorted[mid]) / 2;
+    return Math.max(10, Math.round(median * 0.5));
+  }
+
+  // Live total order volume from top-of-book depth (fallback when candle volume missing).
+  function totalOrderVolumeLive(ob) {
+    if (!ob) return 0;
+    const sum = (levels) => (levels || []).slice(0, 20).reduce((s, l) => s + (Number(l.size) || 0), 0);
+    return Math.round(sum(ob.yesBids) + sum(ob.noBids));
+  }
+
+  function volumeSignal(ob) {
+    let vol = totalOrderVolume();
+    // Fallback to live top-of-book depth when candle volume is unavailable.
+    if ((!vol || vol <= 0) && ob) vol = totalOrderVolumeLive(ob);
+    const min = volumeMinThreshold();
+    // If we still have no volume data, don't block decisions.
+    if (!vol || vol <= 0) return { vol: 0, min, over: true, score: 0, label: 'VOL?', unknown: true };
+    // over min => + (green/confident). under min => - (dark red / false-reading risk)
+    const over = vol >= min;
+    return { vol, min, over, score: over ? 1 : -1, label: over ? 'VOL+' : 'VOL-' };
+  }
+
   function applySeriesData() {
     if (!chart) return;
     if (yesLine) yesLine.setData(yesPrices);
@@ -1152,8 +1226,11 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (binanceLine) binanceLine.setData(binancePrices);
     if (targetLine) targetLine.setData(targetPrices);
     if (candlesSeries) candlesSeries.setData(yesCandles);
+    if (volumeSeries) volumeSeries.setData(volumeData());
     updateCandleLinings();
     applyWindowLines();
+    if (chartMode === 'candles') applySessionRange();
+  }
   }
 
   // Candles are a session view: keep only the current 15m window so the
@@ -1208,6 +1285,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (chart && chart.__dipBot) chart.__dipBot.applyOptions({ visible: lineOn });
     if (chart) chart.priceScale('left').applyOptions({ visible: true });
     if (candlesSeries) candlesSeries.applyOptions({ visible: candleOn });
+    if (volumeSeries) volumeSeries.applyOptions({ visible: candleOn });
     if (candleHighSeries) candleHighSeries.applyOptions({ visible: candleOn });
     if (candleLowSeries) candleLowSeries.applyOptions({ visible: candleOn });
     updateModeButton();
@@ -1669,18 +1747,27 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         // 1-minute candlestick bucket for the current bar
         const bucket = Math.floor(nowSec / 60) * 60;
         const lastC = yesCandles[yesCandles.length - 1];
+        const liveVol = totalOrderVolumeLive(ob);
+        let newBucket = false;
         if (lastC && lastC.time === bucket) {
           lastC.high = Math.max(lastC.high, yesPct);
           lastC.low = Math.min(lastC.low, yesPct);
           lastC.close = yesPct;
+          // keep the larger known volume (backfill/API volume wins over live estimate)
+          if (liveVol > 0) lastC.volume = Math.max(Number(lastC.volume) || 0, liveVol);
         } else {
-          yesCandles.push({ time: bucket, open: yesPct, high: yesPct, low: yesPct, close: yesPct });
+          yesCandles.push({ time: bucket, open: yesPct, high: yesPct, low: yesPct, close: yesPct, volume: liveVol });
           if (yesCandles.length > CANDLE_MAX) yesCandles.shift();
+          newBucket = true;
         }
         // Session view: drop candles that belong to earlier windows.
+        const beforeLen = yesCandles.length;
         pruneCandles();
+        const pruned = yesCandles.length !== beforeLen;
         if (candlesSeries) candlesSeries.setData(yesCandles);
+        if (volumeSeries) volumeSeries.setData(volumeData());
         updateCandleLinings();
+        if (chartMode === 'candles' && (pruned || newBucket)) applySessionRange();
       }
       if (noPct != null) {
         if (noPrices.length && noPrices[noPrices.length - 1].time === nowSec) {
@@ -1753,13 +1840,26 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         }
 
         const inCooldown = Date.now() < scalpCooldownUntil;
+        const vol = volumeSignal(ob);
         if (rule === 'trade') {
           // Trade rule: predict settlement from first 3 candles + resting orders.
           // Scalp entries are paused while this rule is active.
           onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}` });
           onLiveQuote(ob.bestYesBid, 0, windowInfo); // no new buys; still manage open position
         } else {
-          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil });
+          // Scalp rule: also watch order volume min to avoid false readings.
+          const noEntry = (!vol.over)
+            ? `paused (low order volume ${vol.vol}<${vol.min}) - false-reading risk`
+            : null;
+          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil, noEntry });
+        }
+
+        const ruleEl2 = document.getElementById('rule-status');
+        if (ruleEl2 && rule === 'scalp') {
+          ruleEl2.textContent = `Rule: Scalp rule (active) - dip/scalp signals | ${vol.over ? 'VOL+ ' : 'VOL- '}${vol.vol}/${vol.min}${vol.over ? '' : ' (low vol risk)'}`;
+          ruleEl2.style.color = vol.over ? '#00c853' : '#8b0000';
+        } else if (ruleEl2 && rule === 'trade') {
+          ruleEl2.style.color = (trade && trade.vol && trade.vol.over) ? '#00c853' : '#8b0000';
         }
 
         if (rule === 'scalp' && inCooldown) {
@@ -1771,7 +1871,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           }
         } else if (rule === 'scalp') {
           onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo);
-          const signal = scalpEngine.tick(ob, windowInfo);
+          // Don't emit scalp dip entries when volume is under min (false-reading guard).
+          const signal = vol.over ? scalpEngine.tick(ob, windowInfo) : null;
+          if (!vol.over) {
+            const el = document.getElementById('bot-status');
+            if (el && !/holding|cooldown/.test(el.textContent || '')) {
+              el.textContent = `Paper bot: low volume ${vol.vol}/${vol.min} - waiting (false-reading guard).`;
+            }
+          }
           if (signal) {
             showScalpBanner(signal);
             renderScalpList();
