@@ -8,7 +8,7 @@ export const MIN_BET = 100;      // cents budget floor
 export const MAX_BET = 500;      // cents budget cap
 export const MIN_PROFIT_CENTS = 5; // default: take at least +5¢/share after fees
 const ENTRY_HOLD = 3000, EXIT_HOLD = 500, MAX_GAP = 3000, NO_ENTRY_SECS = 240;
-const START = 2000; //  paper balance
+const START = 2000; // $20 paper balance
 const KEY = 'kalshi_bot_v1';
 
 let s = { cash: START, pos: null, trades: [], takeProfitCents: MIN_PROFIT_CENTS };
@@ -85,7 +85,7 @@ async function settle() {
   settling = true;
   lastSettle = Date.now();
   try {
-    const res = await fetch(/api/kalshi/markets/, { cache: 'no-store' });
+    const res = await fetch(`/api/kalshi/markets/${encodeURIComponent(p.ticker)}`, { cache: 'no-store' });
     const result = res.ok ? (await res.json())?.market?.result : null;
     // settlement pays out at 100 or 0; no trading fee on settlement
     if (s.pos === p && (result === 'yes' || result === 'no')) close(result === 'yes' ? 100 : 0, 0, 'settled');
@@ -97,7 +97,7 @@ function render(state) {
   if (!el) return;
   const wins = s.trades.filter(x => x.net > 0).length;
   const net = s.trades.reduce((a, x) => a + x.net, 0);
-  el.textContent = Paper bot:  · W/L · net {(Math.abs(net) / 100).toFixed(2)} · cash {(s.cash / 100).toFixed(2)} · TP +¢;
+  el.textContent = `Paper bot: ${state} · ${wins}W/${s.trades.length - wins}L · net ${net < 0 ? '-' : '+'}$${(Math.abs(net) / 100).toFixed(2)} · cash $${(s.cash / 100).toFixed(2)} · TP +${getTakeProfitCents()}¢`;
 }
 
 export function onQuote(bid, ask, windowInfo, opts = {}) {
@@ -106,7 +106,7 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   lastTick = now;
   ticker = windowInfo.ticker;
   if (s.pos) {
-    if (s.pos.ticker !== ticker) { render(holding ); return settle(); }
+    if (s.pos.ticker !== ticker) { render(`holding ${s.pos.shares} @ ${s.pos.entry}¢`); return settle(); }
     if (now >= s.pos.closeMs) { render('waiting for result'); return settle(); }
     const p = s.pos;
     // Paper exit at the live bid, minus Kalshi exit fee (matches real fill economics).
@@ -120,7 +120,7 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
     } else profitSince = 0;
     const exitFee = bid != null ? kalshiFeeCents(bid, p.shares) : 0;
     const unreal = bid != null ? (bid * p.shares - exitFee - p.cost) : 0;
-    return render(holding  @ ¢, sell >= ¢ (now ¢, P/L ¢));
+    return render(`holding ${p.shares} @ ${p.entry}¢, sell >= ${p.target}¢ (now ${bid ?? '-'}¢, P/L ${unreal}¢)`);
   }
   profitSince = 0;
   const secsLeft = (windowInfo.closeMs - now) / 1000;
@@ -131,11 +131,11 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   if (opts.cooldownUntil && now < opts.cooldownUntil) {
     low = null;
     const left = Math.max(1, Math.ceil((opts.cooldownUntil - now) / 1000));
-    return render(cooldown s (3 wrong predictions) — retrying…);
+    return render(`cooldown ${left}s (3 wrong predictions) — retrying…`);
   }
   if (secsLeft <= NO_ENTRY_SECS || !(ask > 0) || ask > 99) { low = null; return render(secsLeft <= NO_ENTRY_SECS ? 'no entry (last 4m)' : 'no ask'); }
   if (ask !== low) { low = ask; lowSince = now; }
-  if (now - lowSince < ENTRY_HOLD) return render(watching ask ¢);
+  if (now - lowSince < ENTRY_HOLD) return render(`watching ask ${ask}¢`);
   const o = orderSize(s.cash, low);
   if (o.shares <= 0) return render('cash too low');
   if (o.target > 99) return render('profit target unreachable');
@@ -143,7 +143,7 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   s.pos = { ticker, closeMs: windowInfo.closeMs, shares: o.shares, entry: low, cost: o.cost, target: o.target, entryFee: o.entryFee };
   low = null;
   save();
-  render(ought  @ ¢ (fee ¢) → sell >= ¢);
+  render(`bought ${o.shares} @ ${s.pos.entry}¢ (fee ${o.entryFee}¢) → sell >= ${o.target}¢`);
 }
 
 
