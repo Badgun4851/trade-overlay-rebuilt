@@ -186,7 +186,7 @@ function mount() {
     resetLiveLimits(num(bid, 5), num(day, 25));
     say('limit reset - review inputs, then arm when ready');
   };
-    const tp = live-tp; if (tp) tp.onchange = (e) => { setTakeProfitCents(e.target.value); syncTp(); say('profit target set to +' + getTakeProfitCents() + 'c net'); };
+  const tp = $('live-tp'); if (tp) tp.onchange = (e) => { setTakeProfitCents(e.target.value); syncTp(); say('profit target set to +' + getTakeProfitCents() + 'c net'); };
   $('live-bid-max').onchange = (e) => { setLiveLimits(e.target.value, limitsState.day); say(armed ? 'armed' : 'limits updated'); };
   $('live-day-max').onchange = (e) => { setLiveLimits(limitsState.bid, e.target.value); say(armed ? 'armed' : 'limits updated'); };
 
