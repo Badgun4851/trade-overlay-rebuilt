@@ -10,7 +10,7 @@ import {
   keyIdFromFilename,
   verifyTradingKey,
 } from './kalshi.js?v=11';
-import { scalpEngine } from './scalper.js?v=7';
+import { scalpEngine } from './scalper.js?v=8';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
 import { onQuote } from './bot.js?v=4';
 import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, syncLiveLimitInputs, isLiveArmed, getLiveLimits } from './live.js?v=6';
@@ -221,6 +221,25 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       .filter(c => c && isFinite(c.time) && c.time >= startMin && c.time < startMin + 15 * 60)
       .sort((a,b) => a.time - b.time)
       .slice(0, 3);
+  }
+
+  function restingBookLean(ob) {
+    const bidVol = (ob?.yesBids || []).slice(0, 5).reduce((a, l) => a + (Number(l.size) || 0), 0);
+    const askVol = (ob?.noBids  || []).slice(0, 5).reduce((a, l) => a + (Number(l.size) || 0), 0); // NO bids = resting YES asks
+    const total = bidVol + askVol;
+    const ratio = total > 0 ? bidVol / total : 0.5;
+    return { bidVol, askVol, total, ratio, yesLean: ratio >= 0.52, noLean: ratio <= 0.48 };
+  }
+
+  function graphDirectionUp() {
+    // "direction point of graph": recent in-window YES% movement.
+    const startMs = windowInfo?.startMs || 0;
+    const pts = (yesPrices || []).filter(p => (p.time * 1000) >= startMs).slice(-8);
+    if (pts.length < 2) return { up: false, down: false, flat: true, delta: 0 };
+    const first = pts[Math.max(0, pts.length - 4)].value;
+    const last = pts[pts.length - 1].value;
+    const delta = last - first;
+    return { up: delta > 0.15, down: delta < -0.15, flat: Math.abs(delta) <= 0.15, delta, last, first };
   }
 
   function tradeRuleDecision(ob) {
@@ -1919,45 +1938,64 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           // Scalp entries are paused while this rule is active.
           onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}` });
           onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Trade rule' }); // no new buys; still manage open position
-        } else {
-          // Scalp rule: also watch order volume min to avoid false readings.
-          const noEntry = (!vol.over)
-            ? `paused (low order volume ${vol.vol}<${vol.min}) - false-reading risk`
-            : null;
-          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil, noEntry });
-        }
-
-        const ruleEl2 = document.getElementById('rule-status');
-        if (ruleEl2 && rule === 'scalp') {
-          ruleEl2.textContent = `Rule: Scalp rule (active) - dip/scalp signals | ${vol.over ? 'VOL+ ' : 'VOL- '}${vol.vol}/${vol.min}${vol.over ? '' : ' (low vol risk)'}`;
-          ruleEl2.style.color = vol.over ? '#00c853' : '#8b0000';
-        } else if (ruleEl2 && rule === 'trade') {
-          ruleEl2.style.color = (trade && trade.vol && trade.vol.over) ? '#00c853' : '#8b0000';
-        }
-
-        if (rule === 'scalp' && inCooldown) {
-          onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Scalp rule' }); // keep stop/target active in cooldown
-          const left = Math.max(1, Math.ceil((scalpCooldownUntil - Date.now()) / 1000));
-          const el = document.getElementById('bot-status');
-          if (el && !/holding/.test(el.textContent || '')) {
-            el.textContent = `Paper bot: cooldown ${left}s (3 wrong predictions) - retrying.`;
+          } else {
+            // Scalp rule: watch order volume min + resting book + graph direction to avoid false readings.
+            const book = restingBookLean(ob);
+            const gdir = graphDirectionUp();
+            const bookOk = book.total > 0 ? book.ratio >= 0.45 : false;
+            const dirOk = gdir.up || (gdir.flat && book.ratio >= 0.55);
+            let noEntry = null;
+            if (!vol.over) noEntry = `paused (low order volume ${vol.vol}<${vol.min}) - false-reading risk`;
+            else if (!bookOk) noEntry = `paused (resting book weak YES ${(book.ratio*100).toFixed(0)}% / asks ${(100-book.ratio*100).toFixed(0)}%)`;
+            else if (!dirOk) noEntry = `paused (graph direction ${gdir.delta>=0?'+':''}${gdir.delta.toFixed(2)} not up)`;
+            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil, noEntry });
           }
-        } else if (rule === 'scalp') {
-          onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { allowEntry: vol.over && !inCooldown, signedIn: liveSignedIn(), ruleName: 'Scalp rule' });
-          // Don't emit scalp dip entries when volume is under min (false-reading guard).
-          const signal = vol.over ? scalpEngine.tick(ob, windowInfo) : null;
-          if (!vol.over) {
+
+          const ruleEl2 = document.getElementById('rule-status');
+          if (ruleEl2 && rule === 'scalp') {
+            ruleEl2.textContent = `Rule: Scalp rule (active) - book+direction+vol | ${vol.over ? 'VOL+ ' : 'VOL- '}${vol.vol}/${vol.min}${vol.over ? '' : ' (low vol risk)'} `;
+            ruleEl2.style.color = vol.over ? '#00c853' : '#8b0000';
+          } else if (ruleEl2 && rule === 'trade') {
+            ruleEl2.style.color = (trade && trade.vol && trade.vol.over) ? '#00c853' : '#8b0000';
+          }
+
+          if (rule === 'scalp' && inCooldown) {
+            onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Scalp rule' }); // keep stop/target active in cooldown
+            const left = Math.max(1, Math.ceil((scalpCooldownUntil - Date.now()) / 1000));
             const el = document.getElementById('bot-status');
-            if (el && !/holding|cooldown/.test(el.textContent || '')) {
-              el.textContent = `Paper bot: low volume ${vol.vol}/${vol.min} - waiting (false-reading guard).`;
+            if (el && !/holding/.test(el.textContent || '')) {
+              el.textContent = `Paper bot: cooldown ${left}s (3 wrong predictions) - retrying.`;
+            }
+          } else if (rule === 'scalp') {
+            const book = restingBookLean(ob);
+            const gdir = graphDirectionUp();
+            const bookOk = book.total > 0 ? book.ratio >= 0.45 : false; // resting YES bids not overwhelmed by resting asks
+            const dirOk = gdir.up || (gdir.flat && book.ratio >= 0.55); // direction point up, or flat only with stronger resting bids
+            const canEnter = vol.over && !inCooldown && bookOk && dirOk;
+            onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { allowEntry: canEnter, signedIn: liveSignedIn(), ruleName: 'Scalp rule' });
+            // Don't emit scalp dip entries when volume/book/graph direction disagree (false-reading guard).
+            const signal = canEnter ? scalpEngine.tick(ob, windowInfo, { graphDir: gdir, book }) : null;
+            const el = document.getElementById('bot-status');
+            if (!vol.over) {
+              if (el && !/holding|cooldown/.test(el.textContent || '')) {
+                el.textContent = `Paper bot: low volume ${vol.vol}/${vol.min} - waiting (false-reading guard).`;
+              }
+            } else if (!bookOk) {
+              if (el && !/holding|cooldown/.test(el.textContent || '')) {
+                el.textContent = `Paper bot: resting book weak (YES bids ${(book.ratio*100).toFixed(0)}% / asks ${(100-book.ratio*100).toFixed(0)}%) - waiting.`;
+              }
+            } else if (!dirOk) {
+              if (el && !/holding|cooldown/.test(el.textContent || '')) {
+                const d = gdir.delta >= 0 ? '+' : '';
+                el.textContent = `Paper bot: graph direction ${d}${gdir.delta.toFixed(2)} (not up) - waiting for direction point up.`;
+              }
+            }
+            if (signal) {
+              showScalpBanner(signal);
+              renderScalpList();
             }
           }
-          if (signal) {
-            showScalpBanner(signal);
-            renderScalpList();
-          }
         }
-      }
 
       const changed = scalpEngine.updateSignals(yesPct);
       if (changed.length) renderScalpList();
@@ -2603,7 +2641,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
   const LIVE_LIMITS_KEY = 'kalshi_live_limits_v1';
   const LIVE_DAY_KEY = 'kalshi_live_day_v1';
-  let /*liveArmed state in engine*/
+  // liveArmed state is owned by live.js engine
   let liveDay = { day: new Date().toDateString(), spent: 0 };
 
   function loadLiveDay() {
