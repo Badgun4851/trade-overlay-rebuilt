@@ -164,13 +164,27 @@ export class Scalper {
   }
 
   /** Call on every poll. Returns a new signal, or null. */
-  tick(orderbook, windowInfo) {
+  tick(orderbook, windowInfo, ctx = {}) {
     const now = Date.now();
     const mid = orderbook.yesPct();
     const bid = orderbook.bestYesBid;
     const ask = orderbook.bestYesAsk;
     quote = { ticker: windowInfo.ticker, bid, ask, t: now };
     watchFlip(ask, windowInfo, now);
+
+    // Order-book / resting-order confirmation (scalp rule follows live book).
+    const bidVol = (orderbook?.yesBids || []).slice(0, 5).reduce((a, l) => a + (Number(l.size) || 0), 0);
+    const askVol = (orderbook?.noBids  || []).slice(0, 5).reduce((a, l) => a + (Number(l.size) || 0), 0); // NO bids = resting YES asks
+    const bookTotal = bidVol + askVol;
+    const bookRatio = bookTotal > 0 ? bidVol / bookTotal : 0.5;
+    const bookOk = bookTotal > 0 ? bookRatio >= 0.45 : false; // resting YES bids not overwhelmed
+    // Direction point of graph: prefer recovering/up move; allow flat only with strong book support.
+    const dir = ctx.graphDir || null;
+    const dirUp = !!(dir && dir.up);
+    const dirFlat = !!(dir && dir.flat);
+    const dirDown = !!(dir && dir.down);
+    const dirOk = dir ? (dirUp || (dirFlat && bookRatio >= 0.55)) : true;
+    this.lastGate = { bookRatio, bidVol, askVol, dirDelta: dir ? dir.delta : null, dirOk, bookOk };
 
     if (!activeWindow || activeWindow.ticker !== windowInfo.ticker) {
       activeWindow = {
@@ -196,6 +210,8 @@ export class Scalper {
     activeWindow.samples = samples;
 
     if (!samples.length || now - samples[0].t < STABLE_MS || ask == null) return null;
+    // Require order book/resting-order support + graph direction point up (or flat with strong book).
+    if (!bookOk || !dirOk) return null;
 
     const signal = {
       id: now + Math.random(),
