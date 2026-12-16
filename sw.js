@@ -1,15 +1,15 @@
-const CACHE_NAME = 'trade-overlay-clean-v55';
+const CACHE_NAME = 'trade-overlay-clean-v57';
 
 const ASSETS = [
   '/',
   '/index.html',
   '/css/styles.css?v=32',
-  '/js/app.js?v=60',
+  '/js/app.js?v=62',
   '/js/kalshi.js?v=11',
-  '/js/scalper.js?v=11',
+  '/js/scalper.js?v=13',
   '/js/watcher.js?v=2',
   '/js/bot.js?v=4',
-  '/js/live.js?v=9',
+  '/js/live.js?v=11',
   '/js/auth.js?v=5',
   '/manifest.json',
   '/icons/icon-192.svg',
