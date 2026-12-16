@@ -10,10 +10,10 @@ import {
   keyIdFromFilename,
   verifyTradingKey,
 } from './kalshi.js?v=11';
-import { scalpEngine } from './scalper.js?v=8';
+import { scalpEngine } from './scalper.js?v=9';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
 import { onQuote } from './bot.js?v=4';
-import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, syncLiveLimitInputs, isLiveArmed, getLiveLimits } from './live.js?v=6';
+import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=7';
 import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
