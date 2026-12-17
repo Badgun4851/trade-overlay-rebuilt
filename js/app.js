@@ -9,6 +9,7 @@ import {
   getTradingKeyInfo,
   keyIdFromFilename,
   verifyTradingKey,
+  kalshiGet,
 } from './kalshi.js?v=11';
 import { scalpEngine } from './scalper.js?v=14';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
@@ -118,6 +119,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   let currentSeries = 'KXBTC15M';
   let currentTicker = null;
   let windowInfo = null;
+  let marketIsLive = true;
   let orderbook = null;
   let binancePrice = null;
   let chart = null;
@@ -1359,6 +1361,86 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     });
   }
 
+  async function fetchLastClosedWindow() {
+    try {
+      const data = await kalshiGet(`/markets?status=closed&series_ticker=${encodeURIComponent(currentSeries)}&limit=20`);
+      const now = Date.now();
+      return (data.markets || [])
+        .map((m) => {
+          const closeMs = Date.parse(m.close_time);
+          if (!isFinite(closeMs) || closeMs > now) return null;
+          let target = null;
+          for (const v of [m.floor_strike, m.cap_strike, m.strike_price]) {
+            const n = Number(v);
+            if (Number.isFinite(n) && n > 100) { target = n; break; }
+          }
+          return {
+            ticker: m.ticker,
+            title: m.title || m.ticker,
+            closeMs,
+            startMs: closeMs - 15 * 60 * 1000,
+            target,
+            status: m.status,
+          };
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.closeMs - a.closeMs)[0] || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setWindowTarget(w) {
+    if (w && w.target != null) {
+      const startSec = Math.floor(w.startMs / 1000);
+      const closeSec = Math.floor(w.closeMs / 1000);
+      targetPrices = [
+        { time: startSec, value: w.target },
+        { time: closeSec, value: w.target },
+      ];
+      if (targetLine) targetLine.setData(targetPrices);
+    } else {
+      targetPrices = [];
+      if (targetLine) targetLine.setData([]);
+    }
+  }
+
+  async function nextMarketOpenLabel() {
+    try {
+      const url = '/api/kalshi/markets?status=unopened&series_ticker=' +
+        encodeURIComponent(currentSeries) + '&limit=100';
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const opens = (data.markets || [])
+        .map((m) => Date.parse(m.open_time))
+        .filter((t) => isFinite(t) && t > Date.now())
+        .sort((a, b) => a - b);
+      if (!opens.length) return null;
+      return new Date(opens[0]).toLocaleString([], {
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setChartEmpty(text) {
+    if (!chartContainer) return;
+    let el = document.getElementById('chart-empty');
+    if (!text) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'chart-empty';
+      el.className = 'chart-empty';
+      chartContainer.appendChild(el);
+    }
+    el.textContent = text;
+  }
+
   function renderCandleVolumeUi(hoverVol, hoverTime) {
     const bar = document.getElementById('candle-vol-bar');
     const totalEl = document.getElementById('candle-vol-total');
@@ -1862,11 +1944,41 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     try {
       const wins = await fetchOpenMarkets(currentSeries, 20);
       if (wins.length === 0) {
-        // Kalshi briefly has no open market between windows; retry instead of stalling
-        setStatus(false, 'Waiting for market');
-        setTimeout(loadMarketWindow, 5000);
+        // No live 15m window right now. Show the last closed window so the
+        // graph still has real data, but never treat it as tradeable.
+        const nextOpen = await nextMarketOpenLabel();
+        const suffix = nextOpen ? ' — next opens ' + nextOpen : '';
+        const last = await fetchLastClosedWindow();
+        const message = 'No active ' + currentSeries + ' market' + suffix +
+          (last ? ' — showing last closed window' : ' — retrying…');
+        setStatus(false, 'No active market');
+        setChartEmpty(message);
+        if (posHintEl) posHintEl.textContent = message;
+        if (last) {
+          currentTicker = last.ticker;
+          windowInfo = last;
+          marketIsLive = false;
+          predUp = null;
+          predSide = 0;
+          currentSymbolEl.textContent = currentSeries.slice(2, 5) + ' 15m';
+          currentSymbolEl.title = last.ticker + ' (last closed, read-only)';
+          renderTargetLine();
+          applyWindowLines();
+          setWindowTarget(last);
+          await backfillHistory(last);
+          pruneCandles();
+          if (chartMode === 'candles') applySessionRange();
+          else applyZoom(currentZoom);
+        } else {
+          currentTicker = null;
+          windowInfo = null;
+          marketIsLive = false;
+        }
+        setTimeout(loadMarketWindow, 15000);
         return;
       }
+      setChartEmpty('');
+      marketIsLive = true;
       const w = wins[0];
       currentTicker = w.ticker;
       windowInfo = w;
@@ -1880,18 +1992,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       // Dip bands + dashed yellow target line, then restore the window's history
       // from Kalshi so a refresh does not start with an empty graph.
       applyWindowLines();
-      if (windowInfo.target != null) {
-        const startSec = Math.floor(windowInfo.startMs / 1000);
-        const closeSec = Math.floor(windowInfo.closeMs / 1000);
-        targetPrices = [
-          { time: startSec, value: windowInfo.target },
-          { time: closeSec, value: windowInfo.target },
-        ];
-        if (targetLine) targetLine.setData(targetPrices);
-      } else {
-        targetPrices = [];
-        if (targetLine) targetLine.setData([]);
-      }
+      setWindowTarget(w);
 
       await backfillHistory(w);
       pruneCandles();
@@ -1907,6 +2008,10 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
   async function poll() {
     if (!currentTicker) return;
+    if (!marketIsLive) {
+      setStatus(false, 'No active market');
+      return;
+    }
 
     // Roll into the next 15m window once the current one closes
     if (windowInfo && Date.now() > windowInfo.closeMs) {
