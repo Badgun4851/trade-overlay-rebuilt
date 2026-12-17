@@ -1,10 +1,10 @@
-const CACHE_NAME = 'trade-overlay-clean-v62';
+const CACHE_NAME = 'trade-overlay-clean-v63';
 
 const ASSETS = [
   '/',
   '/index.html',
   '/css/styles.css?v=33',
-  '/js/app.js?v=67',
+  '/js/app.js?v=68',
   '/js/kalshi.js?v=11',
   '/js/scalper.js?v=14',
   '/js/watcher.js?v=2',
@@ -36,14 +36,17 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/')) return;
   if (url.pathname.startsWith('/mcp')) return;
   event.respondWith((async () => {
-    const cached = await caches.match(event.request);
-    const net = fetch(event.request).then((res) => {
+    // Network-first: a stale cached bundle must never block a fresh deploy.
+    try {
+      const res = await fetch(event.request);
       if (res && res.ok) {
         const copy = res.clone();
         caches.open(CACHE_NAME).then((c) => c.put(event.request, copy)).catch(() => {});
       }
       return res;
-    }).catch(() => null);
-    return cached || (await net) || new Response('offline', { status: 503 });
+    } catch (_) {
+      const cached = await caches.match(event.request);
+      return cached || new Response('offline', { status: 503 });
+    }
   })());
 });

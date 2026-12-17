@@ -7,12 +7,44 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="description" content="Kalshi 15m scalping overlay — orderbook, yes/no %, multiplier, dip alerts" />
+  <script>
+    (function () {
+      // One-time escape hatch for tabs controlled by an old service worker.
+      // Open /?swreset=<build> once to unregister old workers, clear old caches,
+      // then reload clean. The query makes the old cache-first worker miss and
+      // fetch this fresh page from the network.
+      try {
+        var params = new URLSearchParams(location.search);
+        if (!params.has('swreset')) return;
+        var marker = 'kalshi_sw_reset_' + params.get('swreset');
+        if (sessionStorage.getItem(marker) === '1') return;
+        sessionStorage.setItem(marker, '1');
+        var unregister = function () {
+          if (!('serviceWorker' in navigator)) return Promise.resolve();
+          return navigator.serviceWorker.getRegistrations().then(function (regs) {
+            return Promise.all(regs.map(function (reg) { return reg.unregister(); }));
+          });
+        };
+        var clearCaches = function () {
+          if (!window.caches) return Promise.resolve();
+          return caches.keys().then(function (keys) {
+            return Promise.all(keys.map(function (key) { return caches.delete(key); }));
+          });
+        };
+        Promise.all([unregister(), clearCaches()]).then(function () {
+          var url = new URL(location.href);
+          url.searchParams.delete('swreset');
+          location.replace(url.toString());
+        }).catch(function () { location.reload(); });
+      } catch (_) {}
+    })();
+  </script>
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
   <link rel="stylesheet" href="css/styles.css?v=33" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=67"></script>
+  <script type="module" src="js/app.js?v=68"></script>
   <script>
     (function () {
       var KEY = "kalshi_active_rule_v1";
@@ -391,7 +423,7 @@
               <h3>Overlay App</h3>
               <p class="app-sub">Install on your phone for a full-screen overlay. Public build covers the free chart; the private build unlocks Scalp + Trade while your access is active.</p>
             </div>
-            <span class="app-version" id="app-version" title="Current web build">v67</span>
+            <span class="app-version" id="app-version" title="Current web build">v68</span>
           </div>
 
           <div class="app-actions">
