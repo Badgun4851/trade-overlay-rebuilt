@@ -10,6 +10,7 @@ let s = { pos: null, day: '', pnl: 0, daySpent: 0 };
 try { Object.assign(s, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} };
 let armed = false, busy = false, low = null, lowAt = 0, winAt = 0, last = 0, tick = '';
+let lastLiveEntryAt = 0;
 let limitsState = { bid: 5, day: 25 };
 
 const $ = id => (typeof document === 'undefined' ? null : document.getElementById(id));
@@ -122,6 +123,12 @@ export async function onLiveQuote(bid, ask, w, opts = {}) {
     const budget = Math.min(limitsState.bid * 100, Math.max(0, (limitsState.day - Number(s.daySpent || 0)) * 100));
     const o = orderSizeLocal(budget, cents);
     if (!o.shares || o.target > 99) { say('price/target not workable for current max'); return { status: 'waiting' }; }
+    if (ruleName !== 'Trade rule' && lastLiveEntryAt && (now - lastLiveEntryAt) < 60000) {
+      const left = Math.max(1, Math.ceil((60000 - (now - lastLiveEntryAt)) / 1000));
+      low = null; winAt = 0;
+      say('scalp rule: 1 trade/min limit (' + left + 's)');
+      return { status: 'cooldown' };
+    }
     const f = await send({ ticker: w.ticker, side: 'bid', count: o.shares, cents });
     low = null; winAt = 0;
     if (!f.n) { say('buy not filled'); return { status: 'waiting' }; }
@@ -130,6 +137,7 @@ export async function onLiveQuote(bid, ask, w, opts = {}) {
     const target = minExitForProfit(f.px, f.n, getTakeProfitCents());
     s.pos = { ticker: w.ticker, closeMs: w.closeMs, n: f.n, entry: f.px, costPerShare, target };
     s.daySpent = Number(s.daySpent || 0) + ((f.n * f.px + f.fee) / 100);
+    lastLiveEntryAt = now;
     save();
       say('bought ' + f.n + ' @ ' + f.px.toFixed(0) + 'c (fee ' + f.fee.toFixed(0) + 'c) -> sell >= ' + target + 'c');
     return { status: 'bought' };
@@ -157,7 +165,6 @@ function mount() {
         <input id="live-day-max" type="number" min="1" max="5000" step="1" value="25" style="width:90px;margin-left:6px;">
       </label>
       <label style="font-size:11px;color:var(--text-secondary);">Take-profit (cents)
-        <input id="live-tp" type="number" min="1" max="99" step="1" value="" style="width:72px;margin-left:6px;">
         <input id="live-tp" type="number" min="1" max="99" step="1" value="" style="width:72px;margin-left:6px;">
       </label>
     </div>

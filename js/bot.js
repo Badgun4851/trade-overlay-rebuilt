@@ -1,4 +1,4 @@
-﻿/**
+/**
  * PAPER-ONLY bot (YES side). Never places a real order.
  * Buy: ask unchanged for 3s. Sell: bid reaches the profit target for 500ms.
  * Fees match Kalshi's schedule cent-for-cent: ceil(0.07 * shares * P * (1-P)), P in dollars.
@@ -11,13 +11,16 @@ const ENTRY_HOLD = 3000, EXIT_HOLD = 500, MAX_GAP = 3000, NO_ENTRY_SECS = 240;
 const START = 2000; // $20 paper balance
 const KEY = 'kalshi_bot_v1';
 
-let s = { cash: START, pos: null, trades: [], takeProfitCents: MIN_PROFIT_CENTS };
+let s = { cash: START, pos: null, trades: [], takeProfitCents: MIN_PROFIT_CENTS, lastEntryAt: 0 };
 try { Object.assign(s, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
 if (!Number.isFinite(s.takeProfitCents) || s.takeProfitCents < 1) s.takeProfitCents = MIN_PROFIT_CENTS;
+if (!Number.isFinite(s.lastEntryAt)) s.lastEntryAt = 0;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} };
 
 let low = null, lowSince = 0, profitSince = 0, lastTick = 0, ticker = null;
 let settling = false, lastSettle = 0;
+export function getLastPaperEntryAt() { return Number(s.lastEntryAt) || 0; }
+export function hasPaperPos() { return !!(s && s.pos); }
 
 // Kalshi fee in cents: ceil(0.07 * n * P * (1-P)), P = price in dollars.
 export function kalshiFeeCents(priceCents, shares = 1) {
@@ -131,7 +134,7 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   if (opts.cooldownUntil && now < opts.cooldownUntil) {
     low = null;
     const left = Math.max(1, Math.ceil((opts.cooldownUntil - now) / 1000));
-    return render(`cooldown ${left}s (3 wrong predictions) — retrying…`);
+    return render(`cooldown ${left}s - waiting before next scalp entry.`);
   }
   if (secsLeft <= NO_ENTRY_SECS || !(ask > 0) || ask > 99) { low = null; return render(secsLeft <= NO_ENTRY_SECS ? 'no entry (last 4m)' : 'no ask'); }
   if (ask !== low) { low = ask; lowSince = now; }
@@ -139,7 +142,14 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   const o = orderSize(s.cash, low);
   if (o.shares <= 0) return render('cash too low');
   if (o.target > 99) return render('profit target unreachable');
+  const lastEntryAt = Number(s.lastEntryAt) || 0;
+  if (lastEntryAt && (now - lastEntryAt) < 60000) {
+    const left = Math.max(1, Math.ceil((60000 - (now - lastEntryAt)) / 1000));
+    low = null;
+    return render('scalp rule: 1 trade/min limit (' + left + 's)');
+  }
   s.cash -= o.cost;
+  s.lastEntryAt = now;
   s.pos = { ticker, closeMs: windowInfo.closeMs, shares: o.shares, entry: low, cost: o.cost, target: o.target, entryFee: o.entryFee };
   low = null;
   save();

@@ -10,10 +10,10 @@ import {
   keyIdFromFilename,
   verifyTradingKey,
 } from './kalshi.js?v=11';
-import { scalpEngine } from './scalper.js?v=13';
+import { scalpEngine } from './scalper.js?v=14';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
-import { onQuote } from './bot.js?v=4';
-import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=11';
+import { onQuote, getLastPaperEntryAt } from './bot.js?v=6';
+import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=13';
 import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
@@ -294,6 +294,69 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     try { return localStorage.getItem(MODE_KEY) === 'candles' ? 'candles' : 'line'; }
     catch (_) { return 'line'; }
   })();
+  let candle5sEnabled = (() => {
+    try { return localStorage.getItem(CANDLE_5S_KEY) === '1'; } catch (_) { return false; }
+  })();
+  let candle5sTimer = null;
+  let yesCandles1mBackup = null; // preserves 1m candles when 5s progression is on
+
+  function candleBucketSec() { return candle5sEnabled ? 5 : 60; }
+
+  function rebuildCandlesForMode() {
+    if (!windowInfo) return;
+    const from = Math.floor(windowInfo.startMs / 1000);
+    const to = Math.floor(windowInfo.closeMs / 1000);
+    const sec = candleBucketSec();
+    const by = new Map();
+    // Build from per-second YES prices in the current window (works for 1m and 5s).
+    for (const p of (yesPrices || [])) {
+      if (!p || p.time < from || p.time > to) continue;
+      const b = Math.floor(p.time / sec) * sec;
+      const v = Number(p.value);
+      if (!isFinite(v)) continue;
+      const ex = by.get(b);
+      if (!ex) by.set(b, { time: b, open: v, high: v, low: v, close: v, volume: 0 });
+      else { ex.high = Math.max(ex.high, v); ex.low = Math.min(ex.low, v); ex.close = v; }
+    }
+    // Merge known volumes (from 1m backup / current candles) into same-or-containing buckets.
+    const volSources = []
+      .concat(Array.isArray(yesCandles1mBackup) ? yesCandles1mBackup : [])
+      .concat(Array.isArray(yesCandles) ? yesCandles : []);
+    for (const c of volSources) {
+      const t = Number(c && c.time);
+      const vol = Math.max(0, Number(c && c.volume) || 0);
+      if (!isFinite(t) || vol <= 0) continue;
+      const b = Math.floor(t / sec) * sec;
+      const ex = by.get(b);
+      if (ex) ex.volume = Math.max(Number(ex.volume) || 0, vol);
+    }
+    // Ensure latest live bucket gets current live volume estimate.
+    const liveVol = totalOrderVolumeLive(orderbook);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const curB = Math.floor(nowSec / sec) * sec;
+    const cur = by.get(curB);
+    if (cur && liveVol > 0) cur.volume = Math.max(Number(cur.volume) || 0, liveVol);
+    yesCandles = [...by.values()].sort((a, b) => a.time - b.time).slice(-CANDLE_MAX);
+    applySeriesData();
+  }
+
+  function setCandle5sEnabled(on) {
+    const next = !!on;
+    if (next === candle5sEnabled) { renderCandleVolumeUi(); return; }
+    if (next) {
+      // backup 1m candles before switching to 5s progression view
+      yesCandles1mBackup = (yesCandles || []).map(c => ({ ...c }));
+    }
+    candle5sEnabled = next;
+    try { localStorage.setItem(CANDLE_5S_KEY, candle5sEnabled ? '1' : '0'); } catch (_) {}
+    if (!candle5sEnabled && Array.isArray(yesCandles1mBackup) && yesCandles1mBackup.length) {
+      // restore 1m view, then rebuild from prices to include latest progress
+      yesCandles = yesCandles1mBackup.map(c => ({ ...c }));
+    }
+    if (candle5sEnabled && chartMode !== 'candles') setChartMode('candles');
+    rebuildCandlesForMode();
+    renderCandleVolumeUi();
+  }
   let histSaveAt = 0;
 
   // ========== Prediction journal + self-correction ==========
@@ -827,9 +890,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     // paid out like a settled contract. Paper P&L lives in the Scalp signal log.
     const paper = null;
 
+    const ruleAtCall = snap.rule || (getActiveRule() === 'trade' ? 'trade' : 'scalp');
+    const tradeType = ruleAtCall === 'trade' ? 'settlement' : 'scalp';
     predModel.log.unshift({
+      id: Date.now() + Math.random(),
       t: Date.now(),
       series,
+      rule: ruleAtCall,
+      tradeType,
       start: pct,          // starting vote scored when the call was made
       pUp: +pUp.toFixed(4),
       vote,                // boolean: true = spike, false = drop
@@ -846,8 +914,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         ? +Math.max(0, Math.min(14.99, (Date.now() - windowInfo.startMs) / 60000)).toFixed(2) : null),
       modelV: snap.modelV || 0,
       frozen: !!(predModel.frozenUntil && Date.now() < predModel.frozenUntil),
-      manual: !!manual,
-    });
+      manual: !!manual,});
     predModel.log = predModel.log.slice(0, PRED_LOG_MAX);
     if (hit === false) maybeTripScalpCooldown();
     if (hit != null) {
@@ -966,9 +1033,9 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>';
       return;
     }
-    predLogEl.innerHTML = rows.map(r => {
+        predLogEl.innerHTML = rows.map(r => {
       const time = new Date(r.t).toLocaleTimeString();
-      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong ↻' : '—';
+      const result = r.hit === true ? 'correct' : r.hit === false ? 'wrong (retrained)' : 'pending';
       const move = r.movePct != null
         ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
         : (r.manual ? 'manual' : '—');
@@ -976,15 +1043,20 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       const vote = typeof r.vote === 'boolean' ? r.vote : (r.dir ? r.dir === 'spike' : null);
       const voteLabel = vote == null ? '—' : vote ? 'TRUE' : 'FALSE';
       const voteCls = vote == null ? 'none' : vote ? 'true' : 'false';
-      return `
-        <div class="pred-row ${r.hit === true ? 'hit' : r.hit === false ? 'miss' : ''}${r.manual ? ' manual' : ''}"${r.hit === false ? ' title="Wrong call — this retrained the series model"' : ''}>
-          <span class="pred-time">${time}</span>
-          <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir}</span>
-          <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
-          <span class="pred-move">${move}</span>
-          <span class="pred-res">${result}</span>
+      const rule = r.rule || (r.tradeType === 'settlement' ? 'trade' : (r.tradeType === 'scalp' ? 'scalp' : null));
+      const tradeType = r.tradeType || (rule === 'trade' ? 'settlement' : 'scalp');
+      const tradeLabel = tradeType === 'settlement' ? 'settlement trade' : 'scalp trade';
+      const tradeCls = tradeType === 'settlement' ? 'mid' : 'good';
+      return 
+        <div class="pred-row ">
+          <span class="pred-time"></span>
+          <span class="pred-call" title="Starting vote when the call was made">45222% </span>
+          <span class="pred-vote " title="Trade type follows the rule selected when this call was made"></span>
+          <span class="pred-vote " title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop"></span>
+          <span class="pred-move"></span>
+          <span class="pred-res"></span>
         </div>
-      `;
+      ;
     }).join('');
   }
 
@@ -1177,6 +1249,16 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     });
     ro.observe(chartContainer);
 
+    chart.subscribeCrosshairMove((param) => {
+      try {
+        if (chartMode !== 'candles') return;
+        if (!param || !param.time) { renderCandleVolumeUi(); return; }
+        const t = Number(param.time);
+        const c = (yesCandles || []).find(x => Number(x.time) === t);
+        if (c) renderCandleVolumeUi(c.volume, c.time); else renderCandleVolumeUi();
+      } catch (_) {}
+    });
+
     chart.applyOptions({
       width: chartContainer.clientWidth,
       height: chartContainer.clientHeight,
@@ -1275,6 +1357,28 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     });
   }
 
+  function renderCandleVolumeUi(hoverVol, hoverTime) {
+    const bar = document.getElementById('candle-vol-bar');
+    const totalEl = document.getElementById('candle-vol-total');
+    const modeEl = document.getElementById('candle-vol-mode');
+    if (bar) bar.style.display = (chartMode === 'candles') ? 'flex' : 'none';
+    const last = (yesCandles || [])[yesCandles.length - 1];
+    const v = hoverVol != null ? Math.max(0, Number(hoverVol) || 0) : (last ? Math.max(0, Number(last.volume) || 0) : 0);
+    const t = hoverTime != null ? hoverTime : (last ? last.time : null);
+    if (totalEl) {
+      const label = hoverVol != null ? 'Candle vol' : 'Latest candle vol';
+      const when = t ? new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+      totalEl.textContent = ${label}: ;
+      totalEl.title = 'Total order/contract volume for the selected candle (includes 5s progression when enabled).';
+    }
+    if (modeEl) modeEl.textContent = 5s progression: ;
+    const btn = document.getElementById('candle-5s-btn');
+    if (btn) {
+      btn.textContent = 5s: ;
+      btn.classList.toggle('active', candle5sEnabled);
+      btn.setAttribute('aria-pressed', candle5sEnabled ? 'true' : 'false');
+    }
+  }
   function totalOrderVolume() {
     const last = (yesCandles || [])[yesCandles.length - 1];
     return last ? Math.max(0, Number(last.volume) || 0) : 0;
@@ -1319,6 +1423,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     updateCandleLinings();
     applyWindowLines();
     if (chartMode === 'candles') applySessionRange();
+    renderCandleVolumeUi();
   }
 
   // Candles are a session view: keep only the current 15m window so the
@@ -1383,6 +1488,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     } else {
       applyZoom(currentZoom);
     }
+    renderCandleVolumeUi();
   }
 
   // ========== YES/NO pair alert (converge / diverge) ==========
@@ -1529,6 +1635,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       predModel.pending.push({
         t: now,
         series: currentSeries,
+        rule: getActiveRule(),
         pUp: predUp,
         imbalance: predImbalance,
         feats: buildFeatures(predImbalance),
@@ -1836,8 +1943,9 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         }
         if (yesLine) yesLine.setData(yesPrices);
 
-        // 1-minute candlestick bucket for the current bar
-        const bucket = Math.floor(nowSec / 60) * 60;
+        // Candlestick bucket for the current bar (1m default, 5s progression when enabled)
+        const bucketSec = (typeof candleBucketSec === 'function') ? candleBucketSec() : 60;
+        const bucket = Math.floor(nowSec / bucketSec) * bucketSec;
         const lastC = yesCandles[yesCandles.length - 1];
         const liveVol = totalOrderVolumeLive(ob);
         let newBucket = false;
@@ -1860,6 +1968,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         if (volumeSeries) volumeSeries.setData(volumeData());
         updateCandleLinings();
         if (chartMode === 'candles' && (pruned || newBucket)) applySessionRange();
+        if (typeof renderCandleVolumeUi === 'function') renderCandleVolumeUi();
       }
       if (noPct != null) {
         if (noPrices.length && noPrices[noPrices.length - 1].time === nowSec) {
@@ -1931,7 +2040,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           else ruleEl.textContent = 'Rule: Scalp rule (active) - dip/scalp signals';
         }
 
-        const inCooldown = Date.now() < scalpCooldownUntil;
+        const minuteCooldownUntil = Math.max(scalpCooldownUntil, scalpTradeCooldownUntil());
+        const inCooldown = Date.now() < minuteCooldownUntil;
         const vol = volumeSignal(ob);
         if (rule === 'trade') {
           // Trade rule: predict settlement from first 3 candles + resting orders.
@@ -1948,7 +2058,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
             if (!vol.over) noEntry = `paused (low order volume ${vol.vol}<${vol.min}) - false-reading risk`;
             else if (!bookOk) noEntry = `paused (resting book weak YES ${(book.ratio*100).toFixed(0)}% / asks ${(100-book.ratio*100).toFixed(0)}%)`;
             else if (!dirOk) noEntry = `paused (graph direction ${gdir.delta>=0?'+':''}${gdir.delta.toFixed(2)} not up)`;
-            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: scalpCooldownUntil, noEntry });
+            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: minuteCooldownUntil, noEntry });
           }
 
           const ruleEl2 = document.getElementById('rule-status');
@@ -1960,11 +2070,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           }
 
           if (rule === 'scalp' && inCooldown) {
+            // Keep managing open positions during cooldown; block only new entries.
+            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: minuteCooldownUntil, noEntry: 'cooldown active' });
             onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Scalp rule' }); // keep stop/target active in cooldown
-            const left = Math.max(1, Math.ceil((scalpCooldownUntil - Date.now()) / 1000));
+            const left = Math.max(1, Math.ceil((minuteCooldownUntil - Date.now()) / 1000));
             const el = document.getElementById('bot-status');
             if (el && !/holding/.test(el.textContent || '')) {
-              el.textContent = `Paper bot: cooldown ${left}s (3 wrong predictions) - retrying.`;
+              const reason = (Date.now() < scalpCooldownUntil) ? '3 wrong predictions' : '1 trade/min scalp rule';
+              el.textContent = `Paper bot: cooldown ${left}s (${reason}) - retrying.`;
             }
           } else if (rule === 'scalp') {
             const book = restingBookLean(ob);
@@ -2676,7 +2789,11 @@ window.addEventListener('beforeinstallprompt', (e) => {
   }
   function num(v, d) { const n = parseFloat(v); return Number.isFinite(n) ? n : d; }
   function liveSignedIn() { try { return !!(authApi && authApi.hasAccess && authApi.hasAccess()); } catch { return false; } }
-  function activeRuleName() { return getActiveRule() === 'trade' ? 'Trade rule' : 'Scalp rule'; }
+    function activeRuleName() { return getActiveRule() === 'trade' ? 'Trade rule' : 'Scalp rule'; }
+  function scalpTradeCooldownUntil() {
+    const last = (typeof getLastPaperEntryAt === 'function') ? getLastPaperEntryAt() : 0;
+    return last ? (last + 60000) : 0;
+  }
 
   function renderKeyStatus(msg, cls) {
     if (!keyStatusEl) return;
@@ -2896,6 +3013,13 @@ window.addEventListener('beforeinstallprompt', (e) => {
       setChartMode(chartMode === 'candles' ? 'line' : 'candles');
     });
   }
+  const candle5sBtn = document.getElementById('candle-5s-btn');
+  if (candle5sBtn) {
+    candle5sBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setCandle5sEnabled(!candle5sEnabled);
+    });
+  }
 
   function applyZoom(range) {
     if (!chart) return;
@@ -2932,6 +3056,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
     noPrices = [];
     binancePrices = [];
     yesCandles = [];
+      yesCandles1mBackup = null;
     targetPrices = [];
     predModel.pending = [];
     pairState = 'none';
