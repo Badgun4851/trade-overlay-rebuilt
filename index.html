@@ -12,7 +12,7 @@
   <title>Kalshi Scalp Overlay</title>
   <link rel="stylesheet" href="css/styles.css?v=32" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=63"></script>
+  <script type="module" src="js/app.js?v=65"></script>
   <script>
     (function () {
       var KEY = "kalshi_active_rule_v1";
@@ -105,6 +105,7 @@
       <div class="timeframes">
         <button class="tf-btn active" data-interval="15m">15m window</button>
         <button id="mode-btn" class="tf-btn" type="button" title="Toggle line / candlestick chart">Line</button>
+        <button id="candle-5s-btn" class="tf-btn" type="button" title="Show 5-second candle progression for the current 15m session">5s: Off</button>
       </div>
 
       <!-- Position calculator: your fill price + live fee-aware P&L -->
@@ -123,6 +124,12 @@
           <span id="pos-pnl" class="pos-pnl flat">—</span>
           <span id="pos-hint" class="pos-hint">Enter your fill to see net P&amp;L after fees</span>
         </div>
+      </div>
+
+      <!-- Candle volume (shown in candle mode) -->
+      <div id="candle-vol-bar" class="window-info" style="display:none; gap:10px; margin-top:-4px;">
+        <span id="candle-vol-total" class="win-timer">Candle vol: —</span>
+        <span id="candle-vol-mode" class="win-dip">5s progression: off</span>
       </div>
 
       <!-- Scalp alert banner -->
@@ -384,7 +391,7 @@
               <h3>Overlay App</h3>
               <p class="app-sub">Install on your phone for a full-screen overlay. Public build covers the free chart; the private build unlocks Scalp + Trade while your access is active.</p>
             </div>
-            <span class="app-version" id="app-version" title="Current web build">v63</span>
+            <span class="app-version" id="app-version" title="Current web build">v65</span>
           </div>
 
           <div class="app-actions">
