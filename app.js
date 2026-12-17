@@ -1359,6 +1359,42 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     });
   }
 
+  async function nextMarketOpenLabel() {
+    try {
+      const url = '/api/kalshi/markets?status=unopened&series_ticker=' +
+        encodeURIComponent(currentSeries) + '&limit=100';
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const opens = (data.markets || [])
+        .map((m) => Date.parse(m.open_time))
+        .filter((t) => isFinite(t) && t > Date.now())
+        .sort((a, b) => a - b);
+      if (!opens.length) return null;
+      return new Date(opens[0]).toLocaleString([], {
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function setChartEmpty(text) {
+    if (!chartContainer) return;
+    let el = document.getElementById('chart-empty');
+    if (!text) {
+      if (el) el.remove();
+      return;
+    }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'chart-empty';
+      el.className = 'chart-empty';
+      chartContainer.appendChild(el);
+    }
+    el.textContent = text;
+  }
+
   function renderCandleVolumeUi(hoverVol, hoverTime) {
     const bar = document.getElementById('candle-vol-bar');
     const totalEl = document.getElementById('candle-vol-total');
@@ -1862,11 +1898,17 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     try {
       const wins = await fetchOpenMarkets(currentSeries, 20);
       if (wins.length === 0) {
-        // Kalshi briefly has no open market between windows; retry instead of stalling
-        setStatus(false, 'Waiting for market');
+        // No live 15m window right now. Show exactly why instead of leaving a blank chart.
+        const nextOpen = await nextMarketOpenLabel();
+        const label = 'No active ' + currentSeries + ' market' +
+          (nextOpen ? ' — next opens ' + nextOpen : '') + ' — retrying…';
+        setStatus(false, 'No active market');
+        setChartEmpty(label);
+        if (posHintEl) posHintEl.textContent = label;
         setTimeout(loadMarketWindow, 5000);
         return;
       }
+      setChartEmpty('');
       const w = wins[0];
       currentTicker = w.ticker;
       windowInfo = w;
