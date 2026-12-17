@@ -1369,13 +1369,13 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (totalEl) {
       const label = hoverVol != null ? 'Candle vol' : 'Latest candle vol';
       const when = t ? new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-      totalEl.textContent = ${label}: ;
+      totalEl.textContent = `${label}: ${v.toLocaleString()}${when ? ' · ' + when : ''}`;
       totalEl.title = 'Total order/contract volume for the selected candle (includes 5s progression when enabled).';
     }
-    if (modeEl) modeEl.textContent = 5s progression: ;
+    if (modeEl) modeEl.textContent = `5s progression: ${candle5sEnabled ? 'on' : 'off'}`;
     const btn = document.getElementById('candle-5s-btn');
     if (btn) {
-      btn.textContent = 5s: ;
+      btn.textContent = `5s: ${candle5sEnabled ? 'On' : 'Off'}`;
       btn.classList.toggle('active', candle5sEnabled);
       btn.setAttribute('aria-pressed', candle5sEnabled ? 'true' : 'false');
     }
