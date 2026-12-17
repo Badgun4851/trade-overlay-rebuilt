@@ -276,6 +276,22 @@ html, body {
   min-height: 340px;
 }
 
+.chart-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 14px 20px 0;
+  text-align: center;
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  background: linear-gradient(180deg, rgba(11, 14, 17, 0.88) 0%, rgba(11, 14, 17, 0) 58%);
+}
+
 @media (min-width: 900px) {
   /* Give the chart real depth on desktop; allow page scroll instead of squeezing. */
   html, body {
