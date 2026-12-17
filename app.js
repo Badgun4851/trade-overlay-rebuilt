@@ -1033,9 +1033,9 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       predLogEl.innerHTML = '<div class="pred-empty">No calls scored yet — each prediction is checked 30s later.</div>';
       return;
     }
-        predLogEl.innerHTML = rows.map(r => {
+    predLogEl.innerHTML = rows.map(r => {
       const time = new Date(r.t).toLocaleTimeString();
-      const result = r.hit === true ? 'correct' : r.hit === false ? 'wrong (retrained)' : 'pending';
+      const result = r.hit === true ? '✓ correct' : r.hit === false ? '✗ wrong ↻' : '—';
       const move = r.movePct != null
         ? (r.movePct > 0 ? '+' : '') + r.movePct.toFixed(3) + '%'
         : (r.manual ? 'manual' : '—');
@@ -1047,16 +1047,17 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       const tradeType = r.tradeType || (rule === 'trade' ? 'settlement' : 'scalp');
       const tradeLabel = tradeType === 'settlement' ? 'settlement trade' : 'scalp trade';
       const tradeCls = tradeType === 'settlement' ? 'mid' : 'good';
-      return 
-        <div class="pred-row ">
-          <span class="pred-time"></span>
-          <span class="pred-call" title="Starting vote when the call was made">45222% </span>
-          <span class="pred-vote " title="Trade type follows the rule selected when this call was made"></span>
-          <span class="pred-vote " title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop"></span>
-          <span class="pred-move"></span>
-          <span class="pred-res"></span>
+      const rowCls = r.hit === true ? 'hit' : r.hit === false ? 'miss' : r.manual ? 'manual' : '';
+      return `
+        <div class="pred-row ${rowCls}"${r.hit === false ? ' title="Wrong call — this retrained the series model"' : ''}>
+          <span class="pred-time">${time}</span>
+          <span class="pred-call" title="Starting vote when the call was made">💡 ${start}% ${r.dir || ''}</span>
+          <span class="pred-vote ${tradeCls}" title="Trade type follows the rule selected when this call was made">${tradeLabel}</span>
+          <span class="pred-vote ${voteCls}" title="Boolean vote: TRUE = predicted spike, FALSE = predicted drop">${voteLabel}</span>
+          <span class="pred-move">${move}</span>
+          <span class="pred-res">${result}</span>
         </div>
-      ;
+      `;
     }).join('');
   }
 
