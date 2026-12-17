@@ -286,6 +286,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
   // Chart history (survives refresh) + line/candlestick mode
   const HIST_KEY = 'kalshi_chart_hist_v1';
   const MODE_KEY = 'kalshi_chart_mode_v1';
+  const CANDLE_5S_KEY = 'kalshi_candle_5s_v1';
   const CANDLE_MAX = 720;        // 12h of 1-minute candles
   let candlesSeries = null;
   let volumeSeries = null;
