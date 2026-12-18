@@ -10,6 +10,11 @@
  *
  * The resulting bias is shared with the paper bot and the live bot so their
  * entry decisions use the same history the tactics box shows.
+ *
+ * v74 adds an early-image cross-compare: the first ~3 minutes of the live 15m
+ * window are drawn as a small "image" and matched against the first 3 minutes
+ * of the last 5h of windows. The historical follow-through becomes a forward
+ * bias ("what may happen next") that the bots consume as well.
  */
 
 const STORE_KEY = 'kalshi_tactics_v1';
@@ -17,10 +22,13 @@ const BIAS_KEY = 'kalshi_tactics_bias_v1';
 const LOOKBACK_MS = 5 * 3600 * 1000;
 const SNAP_MS = 15 * 60 * 1000;
 const POINTS = 8;
+const EARLY_POINTS = 4;      // 3 minute closes => 3 deltas
+const EARLY_MIN_CLOSE = 2;   // need at least two early closes
+const EARLY_OUTCOME_THRESH = 0.4; // YES% move after minute 3
 const MAX_CARDS = 50;
 const THRESH = 0.06; // minimum move (fraction of range) to count as up/down
 
-let store = { v: 1, updatedAt: 0, series: {}, customs: [] };
+let store = { v: 1, updatedAt: 0, series: {}, customs: [], early: {} };
 try {
   const raw = localStorage.getItem(STORE_KEY);
   if (raw) {
@@ -29,6 +37,7 @@ try {
       store = Object.assign(store, parsed);
       if (!store.series || typeof store.series !== 'object') store.series = {};
       if (!Array.isArray(store.customs)) store.customs = [];
+      if (!store.early || typeof store.early !== 'object') store.early = {};
     }
   }
 } catch (_) {}
@@ -87,6 +96,113 @@ function invertPts(pts) {
 function familyKey(sig) {
   const inv = invertSig(sig);
   return sig <= inv ? sig : inv;
+}
+
+// ---------- early 3-minute image compare (v74) ----------
+
+function earlyShape(closes) {
+  // Draw the first up-to-3 one-minute closes as a tiny 4-point image. The
+  // signature is the same +/0/- language as the full-window shapes.
+  const arr = (closes || [])
+    .filter(v => isFinite(v))
+    .slice(0, 3)
+    .map(v => Number(v));
+  if (arr.length < EARLY_MIN_CLOSE) return null;
+  const min = Math.min.apply(null, arr);
+  const max = Math.max.apply(null, arr);
+  const range = max - min;
+  let pts;
+  if (range < 0.4) {
+    pts = new Array(EARLY_POINTS).fill(0.5);
+  } else {
+    pts = [];
+    for (let i = 0; i < EARLY_POINTS; i++) {
+      const pos = (i / (EARLY_POINTS - 1)) * (arr.length - 1);
+      const lo = Math.floor(pos);
+      const hi = Math.min(arr.length - 1, lo + 1);
+      const f = pos - lo;
+      const v = arr[lo] * (1 - f) + arr[hi] * f;
+      pts.push(Math.max(0, Math.min(1, (v - min) / range)));
+    }
+  }
+  let sig = '';
+  for (let i = 1; i < pts.length; i++) {
+    const d = pts[i] - pts[i - 1];
+    sig += d > THRESH ? '+' : d < -THRESH ? '-' : '0';
+  }
+  return { sig, pts, closes: arr };
+}
+
+function buildEarlyLibrary(windows) {
+  // For each historical window: remember its first-3m image and what happened
+  // AFTER those first 3 minutes. Upright/inverted are kept separately but
+  // share one family so a mirrored image is still factored in.
+  const sigs = {};
+  const families = {};
+  for (const w of (windows || [])) {
+    const early = earlyShape(w.closes);
+    if (!early) continue;
+    const fam = familyKey(early.sig);
+    families[fam] = (families[fam] || 0) + 1;
+    const final = w.closes[w.closes.length - 1];
+    const delta = final - early.closes[early.closes.length - 1];
+    const outcome = delta > EARLY_OUTCOME_THRESH ? 1
+      : delta < -EARLY_OUTCOME_THRESH ? -1 : 0;
+    const inv = invertSig(early.sig);
+    const keys = inv === early.sig ? [early.sig] : [early.sig, inv];
+    for (const key of keys) {
+      const e = sigs[key] || (sigs[key] = {
+        sig: key,
+        family: fam,
+        inverted: key !== early.sig,
+        pts: key === early.sig ? early.pts.slice() : invertPts(early.pts),
+        up: 0, down: 0, flat: 0, count: 0,
+      });
+      if (outcome > 0) e.up++;
+      else if (outcome < 0) e.down++;
+      else e.flat++;
+      e.count++;
+    }
+  }
+  return { sigs, families, updatedAt: Date.now() };
+}
+
+let lastEarlyBias = null;
+
+function earlyBiasFor(series, earlyCloses) {
+  const early = earlyShape(earlyCloses);
+  if (!early) return null;
+  const lib = store.early && store.early[series] || { sigs: {}, families: {} };
+  const fam = familyKey(early.sig);
+  const matches = (lib.families && lib.families[fam]) || 0;
+  if (matches < 2) return null; // don't predict from a single past window
+  let up = 0, down = 0, flat = 0;
+  for (const key of Object.keys(lib.sigs || {})) {
+    const e = lib.sigs[key];
+    if (e.family !== fam) continue;
+    up += e.up || 0;
+    down += e.down || 0;
+    flat += e.flat || 0;
+  }
+  const total = up + down + flat;
+  if (total < 2) return null;
+  const lean = up === down ? 0 : up > down ? 1 : -1;
+  return {
+    lean,
+    confidence: +(total ? Math.max(up, down) / total : 0).toFixed(3),
+    name: 'Early 3m ' + nameShape(early.sig, false),
+    family: fam,
+    samples: matches,
+    matches,
+    earlySig: early.sig,
+    arrow: lean === 1 ? 'up' : lean === -1 ? 'down' : 'flat',
+    source: 'early3',
+  };
+}
+
+/** Last early-image comparison, for the tactics panel. */
+export function currentEarly() {
+  return lastEarlyBias;
 }
 
 function nameShape(sig, inverted) {
@@ -183,11 +299,17 @@ function recordOutcome(patterns, sig, outcome) {
 }
 
 /**
- * Ingest 5h of 15m snapshots. Returns the current bias for `currentSig` (if
- * the caller supplies one) and persists everything.
+ * Ingest 5h of 15m snapshots. `earlyInfo` is optional:
+ *   { closes: [first 1m YES% closes], bucket: 15m bucket of the live window }
+ * When present its first-3m image is compared to history and the resulting
+ * forward bias is the one persisted for the bots.
  */
-export function ingest(series, candles, currentSig) {
+export function ingest(series, candles, currentSig, earlyInfo) {
   const windows = bucketWindows(candles);
+  const earlyCloses = earlyInfo && earlyInfo.closes
+    ? earlyInfo.closes
+    : (Array.isArray(earlyInfo) ? earlyInfo : null);
+  const skipBucket = earlyInfo && isFinite(earlyInfo.bucket) ? earlyInfo.bucket : null;
   // Rebuild counts from the window list so a 60s refresh never double-counts.
   // Custom shapes are re-applied below and are never lost.
   const savedCustoms = store.customs.filter(c => c.series === series);
@@ -217,10 +339,23 @@ export function ingest(series, candles, currentSig) {
     const p = ensurePattern(series, c.sig, false, c.pts, c.name);
     p.custom = true;
   }
+
+  // Build the first-3m library from completed windows only. The live window is
+  // excluded so its partial follow-through cannot leak into its own prediction.
+  if (candles && candles.length) {
+    const history = skipBucket == null
+      ? windows
+      : windows.filter(w => w.bucket !== skipBucket);
+    store.early[series] = buildEarlyLibrary(history);
+  }
+
   store.updatedAt = Date.now();
   save();
 
-  const bias = biasFor(series, currentSig || (windows.length ? windows[windows.length - 1].sig : null));
+  const fullBias = biasFor(series, currentSig || (windows.length ? windows[windows.length - 1].sig : null));
+  const eb = earlyCloses && earlyCloses.length ? earlyBiasFor(series, earlyCloses) : null;
+  lastEarlyBias = eb;
+  const bias = eb || fullBias; // early-image prediction wins when we have matches
   saveBias(bias);
   return bias;
 }
