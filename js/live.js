@@ -104,6 +104,11 @@ export async function onLiveQuote(bid, ask, w, opts = {}) {
   busy = true;
   try {
     if (p) {
+      if (ruleName === 'Trade rule') {
+        winAt = 0;
+        say('holding ' + p.n + ' @ ' + p.entry.toFixed(0) + 'c (settlement trade) until result (bid ' + (bid ?? '-') + 'c)');
+        return { status: 'holding' };
+      }
       if (bid > 0 && bid <= p.entry * STOP) {
         const r = await sell(bid, Math.max(1, Math.floor(bid) - 3), 'stop'); say(r.reason); return { status: 'stop' };
       } else if (bid >= p.target) {
