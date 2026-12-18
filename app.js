@@ -3252,15 +3252,34 @@ window.addEventListener('beforeinstallprompt', (e) => {
     try {
       const endMs = Date.now();
       const startMs = endMs - 5 * 3600 * 1000;
-      if (currentTicker) {
-        const candles = await fetchCandlesticks(currentSeries, currentTicker, startMs, endMs);
-        if (candles && candles.length) {
-          tacticsCandles = candles;
-          const byTime = new Map(yesCandles.map(c => [c.time, c]));
-          for (const c of candles) byTime.set(c.time, c);
-          yesCandles = [...byTime.values()].sort((a, b) => a.time - b.time).slice(-CANDLE_MAX);
-          if (!candle5sEnabled) applySeriesData();
+      const markets = [];
+      try {
+        const data = await kalshiGet(`/markets?series_ticker=${encodeURIComponent(currentSeries)}&status=settled&min_close_ts=${Math.floor(startMs / 1000)}&max_close_ts=${Math.floor(endMs / 1000)}&limit=100`);
+        for (const m of (data.markets || [])) {
+          const closeMs = Date.parse(m.close_time);
+          if (isFinite(closeMs) && m.ticker) markets.push({ ticker: m.ticker, closeMs });
         }
+      } catch (_) {}
+      if (currentTicker) markets.push({ ticker: currentTicker, closeMs: endMs });
+
+      // Kalshi only returns recent candles per market, so fetch one market at
+      // a time and merge. Four at a time keeps the edge relay comfortable.
+      const merged = new Map((tacticsCandles || []).map(c => [c.time, c]));
+      for (let i = 0; i < markets.length; i += 4) {
+        const batch = markets.slice(i, i + 4);
+        await Promise.all(batch.map(async (m) => {
+          try {
+            const cs = await fetchCandlesticks(currentSeries, m.ticker, m.closeMs - 15 * 60 * 1000, m.closeMs);
+            for (const c of cs) merged.set(c.time, c);
+          } catch (_) {}
+        }));
+      }
+      tacticsCandles = [...merged.values()].sort((a, b) => a.time - b.time);
+      if (tacticsCandles.length) {
+        const byTime = new Map(yesCandles.map(c => [c.time, c]));
+        for (const c of tacticsCandles) byTime.set(c.time, c);
+        yesCandles = [...byTime.values()].sort((a, b) => a.time - b.time).slice(-CANDLE_MAX);
+        if (!candle5sEnabled) applySeriesData();
       }
     } catch (e) {
       console.error('tactics backfill error', e);
@@ -3325,6 +3344,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
   refreshTactics();
   setTimeout(backfillTactics, 1200);
   setInterval(refreshTactics, 60000);
+  setInterval(backfillTactics, 5 * 60 * 1000);
   renderSyncStatus();
   loadRemoteModel();
   setTimeout(() => syncJournal(true), 5000);
