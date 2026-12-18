@@ -13,8 +13,8 @@ import {
 } from './kalshi.js?v=11';
 import { scalpEngine } from './scalper.js?v=14';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
-import { onQuote, getLastPaperEntryAt } from './bot.js?v=6';
-import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=13';
+import { onQuote, getLastPaperEntryAt, hasPaperPos } from './bot.js?v=7';
+import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=14';
 import { initAuth, auth as authApi } from './auth.js?v=5';
 
 /**
@@ -1506,7 +1506,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (volumeSeries) volumeSeries.setData(volumeData());
     updateCandleLinings();
     applyWindowLines();
-    if (chartMode === 'candles') applySessionRange();
+    if (chartMode === 'candles' && (!currentZoom || currentZoom === 'fit')) applySessionRange(true);
     renderCandleVolumeUi();
   }
 
@@ -1520,8 +1520,13 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     if (kept.length !== yesCandles.length) yesCandles = kept;
   }
 
-  function applySessionRange() {
+  function applySessionRange(force) {
     if (!chart || !windowInfo) return;
+    if (!force && currentZoom && currentZoom !== 'fit') {
+      renderPrediction(orderbook);
+      renderPairAlert(orderbook);
+      return;
+    }
     const ts = chart.timeScale();
     const from = Math.floor(windowInfo.startMs / 1000);
     const to = Math.floor(windowInfo.closeMs / 1000);
@@ -1533,7 +1538,6 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     renderPrediction(orderbook);
     renderPairAlert(orderbook);
   }
-
   function updateModeButton() {
     const btn = document.getElementById('mode-btn');
     if (!btn) return;
@@ -1575,6 +1579,34 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     renderCandleVolumeUi();
   }
 
+  // ========== False-reading alert (visible) ==========
+  let falseReadingUntil = 0;
+  let falseReadingLastKey = '';
+  function showFalseReading(reason, key) {
+    const now = Date.now();
+    const k = String(key || reason || '');
+    if (k && k === falseReadingLastKey && now < falseReadingUntil - 500) return;
+    falseReadingLastKey = k;
+    falseReadingUntil = now + 12000;
+    let el = document.getElementById('false-reading-alert');
+    if (!el && chartContainer) {
+      el = document.createElement('div');
+      el.id = 'false-reading-alert';
+      el.className = 'pred-alert';
+      chartContainer.appendChild(el);
+    }
+    if (!el) return;
+    el.textContent = 'FALSE READING: ' + String(reason || 'signal unreliable');
+    el.classList.remove('hidden');
+    el.style.display = 'block';
+    setTimeout(() => {
+      if (Date.now() >= falseReadingUntil && el) { el.classList.add('hidden'); el.style.display = 'none'; }
+    }, 12100);
+  }
+  function clearFalseReading() {
+    const el = document.getElementById('false-reading-alert');
+    if (el) { el.classList.add('hidden'); el.style.display = 'none'; }
+  }
   // ========== YES/NO pair alert (converge / diverge) ==========
   // The two lines mirror around 50. A shrinking gap means the market is
   // deciding toward a coin flip; a widening gap (one line 50% larger than the
@@ -1967,7 +1999,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           setWindowTarget(last);
           await backfillHistory(last);
           pruneCandles();
-          if (chartMode === 'candles') applySessionRange();
+          if (chartMode === 'candles' && (!currentZoom || currentZoom === 'fit')) applySessionRange(true);
           else applyZoom(currentZoom);
         } else {
           currentTicker = null;
@@ -1996,7 +2028,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
       await backfillHistory(w);
       pruneCandles();
-      if (chartMode === 'candles') applySessionRange();
+      if (chartMode === 'candles' && (!currentZoom || currentZoom === 'fit')) applySessionRange(true);
       else applyZoom(currentZoom);
       await poll();
       saveHist(true);
@@ -2074,7 +2106,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         if (candlesSeries) candlesSeries.setData(yesCandles);
         if (volumeSeries) volumeSeries.setData(volumeData());
         updateCandleLinings();
-        if (chartMode === 'candles' && (pruned || newBucket)) applySessionRange();
+        if (chartMode === 'candles' && (pruned || newBucket) && (!currentZoom || currentZoom === 'fit')) applySessionRange(true);
         if (typeof renderCandleVolumeUi === 'function') renderCandleVolumeUi();
       }
       if (noPct != null) {
@@ -2153,7 +2185,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         if (rule === 'trade') {
           // Trade rule: predict settlement from first 3 candles + resting orders.
           // Scalp entries are paused while this rule is active.
-          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}` });
+          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}`, holdToSettlement: true, tradeType: 'settlement' });
           onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Trade rule' }); // no new buys; still manage open position
           } else {
             // Scalp rule: watch order volume min + resting book + graph direction to avoid false readings.
@@ -2172,8 +2204,14 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
           if (ruleEl2 && rule === 'scalp') {
             ruleEl2.textContent = `Rule: Scalp rule (active) - book+direction+vol | ${vol.over ? 'VOL+ ' : 'VOL- '}${vol.vol}/${vol.min}${vol.over ? '' : ' (low vol risk)'} `;
             ruleEl2.style.color = vol.over ? '#00c853' : '#8b0000';
+            if (!vol.over) showFalseReading(`Low order volume ${vol.vol}/${vol.min} - false-reading risk`, 'vol');
+            else if (!bookOk) showFalseReading(`Resting book weak (${(book.ratio*100).toFixed(0)}% YES bids) - false-reading risk`, 'book');
+            else if (!dirOk) showFalseReading(`Graph direction not up (${gdir.delta>=0?'+':''}${gdir.delta.toFixed(2)}) - false-reading risk`, 'dir');
+            else clearFalseReading();
           } else if (ruleEl2 && rule === 'trade') {
             ruleEl2.style.color = (trade && trade.vol && trade.vol.over) ? '#00c853' : '#8b0000';
+            if (trade && trade.vol && !trade.vol.over) showFalseReading(`Trade rule: low order volume ${trade.vol.vol}/${trade.vol.min} - false-reading risk`, 'trade-vol');
+            else clearFalseReading();
           }
 
           if (rule === 'scalp' && inCooldown) {
@@ -2249,7 +2287,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     show('rest-ask', `${k(a)} YES asks`);
     document.getElementById('rest-fill').style.width = share + '%';
     show('rest-walls', bw && aw
-      ? `Biggest: bid ${bw.price.toFixed(0)}¢ (${k(bw.size)}), ask ${aw.price.toFixed(0)}¢ (${k(aw.size)})`
+      ? `Biggest: bid ${bw.price.toFixed(0)}c (${k(bw.size)}), ask ${aw.price.toFixed(0)}c (${k(aw.size)})`
       : 'Biggest: —');
 
     let gap = 'To target: —';
@@ -2269,7 +2307,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     (ob.yesBids || []).slice(0, 8).forEach(l => {
       obYesBids.insertAdjacentHTML('beforeend', `
         <div class="ob-row bid">
-          <span class="price">${l.price.toFixed(1)}¢</span>
+          <span class="price">${l.price.toFixed(1)}c</span>
           <span class="size">${l.size}</span>
           <div class="ob-bar" style="width:${Math.min(100, (l.size / Math.max(1, ob.yesBids[0]?.size || 1)) * 100)}%"></div>
         </div>
@@ -2281,17 +2319,17 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
       const yesAsk = 100 - l.price;
       obYesAsks.insertAdjacentHTML('beforeend', `
         <div class="ob-row ask">
-          <span class="price">${yesAsk.toFixed(1)}¢</span>
+          <span class="price">${yesAsk.toFixed(1)}c</span>
           <span class="size">${l.size}</span>
           <div class="ob-bar ask" style="width:${Math.min(100, (l.size / Math.max(1, ob.noBids[0]?.size || 1)) * 100)}%"></div>
         </div>
       `);
     });
 
-    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + '¢' : '—';
-    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + '¢' : '—';
-    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + '¢' : '—';
-    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + '¢' : '—';
+    obBestYesBid.textContent = ob.bestYesBid != null ? ob.bestYesBid.toFixed(1) + 'c' : '—';
+    obBestYesAsk.textContent = ob.bestYesAsk != null ? ob.bestYesAsk.toFixed(1) + 'c' : '—';
+    obMid.textContent = ob.mid != null ? ob.mid.toFixed(2) + 'c' : '—';
+    obSpread.textContent = ob.spread != null ? ob.spread.toFixed(2) + 'c' : '—';
   }
 
   // ========== Position calculator + sell alert ==========
@@ -2441,53 +2479,53 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
     let alert = null;
 
     if (exitBid >= 90) {
-      hint = `Target hit — cash +${net.toFixed(1)}¢/sh`;
+      hint = `Target hit — cash +${net.toFixed(1)}c/sh`;
       cls = 'good';
-      alert = { title: 'Cash out — target hit', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · +${net.toFixed(1)}¢/sh after fees. Lock it in.` };
+      alert = { title: 'Cash out — target hit', detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · +${net.toFixed(1)}c/sh after fees. Lock it in.` };
     } else if (exitBid <= 20) {
-      hint = `Stop zone — cut loss ${net.toFixed(1)}¢/sh`;
+      hint = `Stop zone — cut loss ${net.toFixed(1)}c/sh`;
       cls = 'bad';
-      alert = { title: 'Cut the loss', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Stop zone hit.` };
+      alert = { title: 'Cut the loss', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net.toFixed(1)}c/sh. Stop zone hit.` };
     } else if (reversalFlow && net <= 0) {
-      hint = `Reversal flip — cash ${net.toFixed(1)}¢/sh`;
+      hint = `Reversal flip — cash ${net.toFixed(1)}c/sh`;
       cls = 'bad';
-      alert = { title: 'Reversal — sell off', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · ${net.toFixed(1)}¢/sh. Exit before it drops more.` };
+      alert = { title: 'Reversal — sell off', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · ${net.toFixed(1)}c/sh. Exit before it drops more.` };
     } else if (giveBack && net > 0) {
-      hint = `Off the peak — lock +${net.toFixed(1)}¢/sh`;
+      hint = `Off the peak — lock +${net.toFixed(1)}c/sh`;
       cls = 'good';
-      alert = { title: 'Lock the profit', sell: true, detail: `${posSide.toUpperCase()} fell ${(posPeakExit - exitBid).toFixed(1)}¢ from its peak · still +${net.toFixed(1)}¢/sh.` };
+      alert = { title: 'Lock the profit', sell: true, detail: `${posSide.toUpperCase()} fell ${(posPeakExit - exitBid).toFixed(1)}c from its peak · still +${net.toFixed(1)}c/sh.` };
     } else if (reversalFlow && net > 0) {
-      hint = `Reversal warning — lock +${net.toFixed(1)}¢/sh`;
+      hint = `Reversal warning — lock +${net.toFixed(1)}c/sh`;
       cls = 'warn';
-      alert = { title: 'Reversal warning', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · +${net.toFixed(1)}¢/sh. Consider cashing.` };
+      alert = { title: 'Reversal warning', sell: true, detail: `Model flipped against your ${posSide.toUpperCase()} · +${net.toFixed(1)}c/sh. Consider cashing.` };
     } else if (minutesIn != null && minutesIn >= 3 && minutesIn <= 8 && exitBid <= entry * 0.55) {
       hint = 'Lost 45% — re-check / cash';
       cls = 'bad';
-      alert = { title: 'Bid lost 45%', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% vs entry ${entry.toFixed(1)}% · ${net.toFixed(1)}¢/sh. Cash the remainder.` };
+      alert = { title: 'Bid lost 45%', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% vs entry ${entry.toFixed(1)}% · ${net.toFixed(1)}c/sh. Cash the remainder.` };
     } else if (lastFour) {
       hint = 'Last 4 min — no new bids, manage exit';
       cls = 'warn';
-      alert = { title: 'Last 4 minutes', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh. No new bids — cash or hold to settle.` };
+      alert = { title: 'Last 4 minutes', sell: true, detail: `${posSide.toUpperCase()} ${exitBid.toFixed(1)}% · ${net >= 0 ? '+' : ''}${net.toFixed(1)}c/sh. No new bids — cash or hold to settle.` };
     } else if (net > 0) {
-      hint = `Hold to 90% — now +${net.toFixed(1)}¢/sh (BE ${be.toFixed(1)}%)`;
+      hint = `Hold to 90% — now +${net.toFixed(1)}c/sh (BE ${be.toFixed(1)}%)`;
       cls = 'good';
     } else {
-      hint = `Hold — ${net.toFixed(1)}¢/sh, need ${be.toFixed(1)}% to break even`;
+      hint = `Hold — ${net.toFixed(1)}c/sh, need ${be.toFixed(1)}% to break even`;
       cls = 'warn';
     }
 
-    posPnlEl.textContent = `${net >= 0 ? '+' : ''}${net.toFixed(1)}¢/sh · ${roi >= 0 ? '+' : ''}${roi.toFixed(0)}%`;
+    posPnlEl.textContent = `${net >= 0 ? '+' : ''}${net.toFixed(1)}c/sh · ${roi >= 0 ? '+' : ''}${roi.toFixed(0)}%`;
     posPnlEl.className = 'pos-pnl ' + (net > 0.05 ? 'up' : net < -0.05 ? 'down' : 'flat');
     posHintEl.textContent = hint;
     posHintEl.className = 'pos-hint ' + cls;
-    posPnlEl.title = `Entry ${entry.toFixed(1)}% ${posSide.toUpperCase()} · now ${mark.toFixed(1)}% (sell ${exitBid.toFixed(1)}%) · entry fee ${entryFee.toFixed(2)}¢ · exit fee ${exitFee.toFixed(2)}¢ · peak ${posPeakExit.toFixed(1)}%`;
+    posPnlEl.title = `Entry ${entry.toFixed(1)}% ${posSide.toUpperCase()} · now ${mark.toFixed(1)}% (sell ${exitBid.toFixed(1)}%) · entry fee ${entryFee.toFixed(2)}c · exit fee ${exitFee.toFixed(2)}c · peak ${posPeakExit.toFixed(1)}%`;
 
     // Don't fire an alert while the user is still typing the fill.
     const allowAlert = document.activeElement !== entryPctInput;
     const alertKey = alert ? `${posSide}:${alert.title}` : '';
 
     // The sell alert that fired is no longer the active condition and the
-    // exit price has recovered (>= 3¢): flag it as a false alarm.
+    // exit price has recovered (>= 3c): flag it as a false alarm.
     if (exitAlertFired && exitAlertFired.sell &&
         alertKey !== exitAlertFired.key &&
         !(alert && alert.sell) &&
@@ -2775,7 +2813,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
       const cls = s.status === 'hit-target' ? 'hit' : s.status === 'stopped' ? 'stopped' : 'active';
       const multNum = Number(s.multiplier);
       const mult = s.multiplier != null && isFinite(multNum) ? '×' + multNum.toFixed(2) : '—';
-      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + '¢' : '—';
+      const pnl = s.pnlCents != null ? (s.pnlCents > 0 ? '+' : '') + s.pnlCents + 'c' : '—';
       const time = new Date(s.entryTime).toLocaleTimeString();
       return `
         <div class="scalp-item ${cls}">
@@ -3010,14 +3048,14 @@ window.addEventListener('beforeinstallprompt', (e) => {
     const pricePerContract = side === 'yes' ? yesPct : (100 - yesPct);
     const count = Math.floor(amount * 100 / pricePerContract);
     if (count <= 0) { alert('Amount too small for 1 contract at this price.'); return; }
-    const resp = prompt(`PLACE LIVE ORDER (${activeRuleName()}):\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}¢\nAmount: $${amount.toFixed(2)} (bid max $${lim.bid.toFixed(2)}, day left $${remaining.toFixed(2)})\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`);
+    const resp = prompt(`PLACE LIVE ORDER (${activeRuleName()}):\n${side.toUpperCase()} ${count} contracts @ ~${pricePerContract.toFixed(1)}c\nAmount: $${amount.toFixed(2)} (bid max $${lim.bid.toFixed(2)}, day left $${remaining.toFixed(2)})\nMarket: ${currentTicker}\n\nType CONFIRM to proceed.`);
     if (resp !== 'CONFIRM') { if (tradeStatus) tradeStatus.textContent = 'Live order cancelled.'; return; }
     try {
       if (tradeStatus) tradeStatus.textContent = 'Placing order...';
       const res = await placeKalshiOrder(currentTicker, side, count, Math.ceil(pricePerContract));
       liveDay.spent = +(liveDay.spent + amount).toFixed(2);
       saveLiveDay();
-      if (tradeStatus) tradeStatus.textContent = `Order placed: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}¢ (${res.status || 'ok'})`;
+      if (tradeStatus) tradeStatus.textContent = `Order placed: ${side.toUpperCase()} ${count} @ ${pricePerContract.toFixed(1)}c (${res.status || 'ok'})`;
       updateTradeStatus();
     } catch (e) {
       if (tradeStatus) tradeStatus.textContent = `Order failed: ${e.message}`;
@@ -3133,7 +3171,8 @@ window.addEventListener('beforeinstallprompt', (e) => {
     currentZoom = range;
     const ts = chart.timeScale();
     if (range === 'fit') {
-      if (chartMode === 'candles') { applySessionRange(); return; }
+      currentZoom = 'fit';
+      if (chartMode === 'candles') { applySessionRange(true); return; }
       ts.fitContent();
       renderPrediction(orderbook);
       renderPairAlert(orderbook);
