@@ -13,9 +13,10 @@ import {
 } from './kalshi.js?v=11';
 import { scalpEngine } from './scalper.js?v=14';
 import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
-import { onQuote, getLastPaperEntryAt, hasPaperPos } from './bot.js?v=7';
-import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=14';
+import { onQuote, getLastPaperEntryAt, hasPaperPos } from './bot.js?v=8';
+import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=15';
 import { initAuth, auth as authApi } from './auth.js?v=5';
+import * as Tactics from './tactics.js?v=1';
 
 /**
  * Kalshi Scalp Overlay — main application.
@@ -2185,8 +2186,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
         if (rule === 'trade') {
           // Trade rule: predict settlement from first 3 candles + resting orders.
           // Scalp entries are paused while this rule is active.
-          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}`, holdToSettlement: true, tradeType: 'settlement' });
-          onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Trade rule' }); // no new buys; still manage open position
+          onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { noEntry: `paused (Trade rule active) - ${trade.reason}`, holdToSettlement: true, tradeType: 'settlement', patternBias: Tactics.currentBias(currentSeries) });
+          onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Trade rule', patternBias: Tactics.currentBias(currentSeries) }); // no new buys; still manage open position
           } else {
             // Scalp rule: watch order volume min + resting book + graph direction to avoid false readings.
             const book = restingBookLean(ob);
@@ -2197,7 +2198,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
             if (!vol.over) noEntry = `paused (low order volume ${vol.vol}<${vol.min}) - false-reading risk`;
             else if (!bookOk) noEntry = `paused (resting book weak YES ${(book.ratio*100).toFixed(0)}% / asks ${(100-book.ratio*100).toFixed(0)}%)`;
             else if (!dirOk) noEntry = `paused (graph direction ${gdir.delta>=0?'+':''}${gdir.delta.toFixed(2)} not up)`;
-            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: minuteCooldownUntil, noEntry });
+            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: minuteCooldownUntil, noEntry, patternBias: Tactics.currentBias(currentSeries) });
           }
 
           const ruleEl2 = document.getElementById('rule-status');
@@ -2216,8 +2217,8 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
 
           if (rule === 'scalp' && inCooldown) {
             // Keep managing open positions during cooldown; block only new entries.
-            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: minuteCooldownUntil, noEntry: 'cooldown active' });
-            onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Scalp rule' }); // keep stop/target active in cooldown
+            onQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { cooldownUntil: minuteCooldownUntil, noEntry: 'cooldown active', patternBias: Tactics.currentBias(currentSeries) });
+            onLiveQuote(ob.bestYesBid, 0, windowInfo, { allowEntry: false, signedIn: liveSignedIn(), ruleName: 'Scalp rule', patternBias: Tactics.currentBias(currentSeries) }); // keep stop/target active in cooldown
             const left = Math.max(1, Math.ceil((minuteCooldownUntil - Date.now()) / 1000));
             const el = document.getElementById('bot-status');
             if (el && !/holding/.test(el.textContent || '')) {
@@ -2230,7 +2231,7 @@ import { initAuth, auth as authApi } from './auth.js?v=5';
             const bookOk = book.total > 0 ? book.ratio >= 0.45 : false; // resting YES bids not overwhelmed by resting asks
             const dirOk = gdir.up || (gdir.flat && book.ratio >= 0.55); // direction point up, or flat only with stronger resting bids
             const canEnter = vol.over && !inCooldown && bookOk && dirOk;
-            onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { allowEntry: canEnter, signedIn: liveSignedIn(), ruleName: 'Scalp rule' });
+            onLiveQuote(ob.bestYesBid, ob.bestYesAsk, windowInfo, { allowEntry: canEnter, signedIn: liveSignedIn(), ruleName: 'Scalp rule', patternBias: Tactics.currentBias(currentSeries) });
             // Don't emit scalp dip entries when volume/book/graph direction disagree (false-reading guard).
             const signal = canEnter ? scalpEngine.tick(ob, windowInfo, { graphDir: gdir, book }) : null;
             const el = document.getElementById('bot-status');
@@ -3213,12 +3214,97 @@ window.addEventListener('beforeinstallprompt', (e) => {
     symbolDropdown.classList.add('hidden');
     loadMarketWindow();
     loadRemoteModel();
+    tacticsCandles = [];
+    setTimeout(backfillTactics, 1200);
   });
 
   document.addEventListener('click', () => {
     symbolDropdown.classList.add('hidden');
     zoomDropdown.classList.add('hidden');
   });
+
+  // ========== Tactics / pattern library (v72) ==========
+  // One snapshot per 15m window across the last ~5 hours. Upright and
+  // upside-down shapes are kept as separate cards but share one family total.
+  const tacticsLauncher = document.getElementById('tactics-launcher');
+  const tacticsPanel = document.getElementById('tactics-panel');
+  const tacticsGrid = document.getElementById('tactics-grid');
+  const tacticsCount = document.getElementById('tactics-count');
+  const tacticsNote = document.getElementById('tactics-note');
+  let tacticsCandles = [];
+
+  function refreshTactics() {
+    try {
+      const bias = Tactics.ingest(currentSeries, tacticsCandles);
+      Tactics.render(currentSeries, tacticsGrid);
+      const st = Tactics.getStats(currentSeries);
+      if (tacticsCount) tacticsCount.textContent = String(st.shapes || 0);
+      const sub = document.getElementById('tactics-sub');
+      if (sub) sub.textContent = `Last 5 hours - ${st.snapshots || 0} snapshots - ${st.shapes || 0} named shapes. Upside-down shapes are kept too and counted in the same family.`;
+      return bias;
+    } catch (e) {
+      console.error('tactics refresh error', e);
+      return null;
+    }
+  }
+
+  async function backfillTactics() {
+    try {
+      const endMs = Date.now();
+      const startMs = endMs - 5 * 3600 * 1000;
+      if (currentTicker) {
+        const candles = await fetchCandlesticks(currentSeries, currentTicker, startMs, endMs);
+        if (candles && candles.length) {
+          tacticsCandles = candles;
+          const byTime = new Map(yesCandles.map(c => [c.time, c]));
+          for (const c of candles) byTime.set(c.time, c);
+          yesCandles = [...byTime.values()].sort((a, b) => a.time - b.time).slice(-CANDLE_MAX);
+          if (!candle5sEnabled) applySeriesData();
+        }
+      }
+    } catch (e) {
+      console.error('tactics backfill error', e);
+    }
+    refreshTactics();
+  }
+
+  function showTacticsNote(text, bad) {
+    if (!tacticsNote) return;
+    tacticsNote.textContent = text;
+    tacticsNote.classList.toggle('bad', !!bad);
+    tacticsNote.classList.remove('hidden');
+    clearTimeout(showTacticsNote._t);
+    showTacticsNote._t = setTimeout(() => tacticsNote.classList.add('hidden'), 4500);
+  }
+
+  if (tacticsLauncher) {
+    tacticsLauncher.addEventListener('click', (e) => {
+      e.stopPropagation();
+      tacticsPanel.classList.toggle('hidden');
+      refreshTactics();
+    });
+  }
+  const tacticsClose = document.getElementById('tactics-close');
+  if (tacticsClose) tacticsClose.addEventListener('click', (e) => {
+    e.stopPropagation();
+    tacticsPanel.classList.add('hidden');
+  });
+  const tacticAdd = document.getElementById('tactic-add');
+  if (tacticAdd) tacticAdd.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const name = (document.getElementById('tactic-name') || {}).value || '';
+    const sig = (document.getElementById('tactic-sig') || {}).value || '';
+    const arrow = (document.getElementById('tactic-arrow') || {}).value || 'up';
+    const res = Tactics.addCustom(currentSeries, name, sig, arrow);
+    if (!res.ok) showTacticsNote(res.error || 'Invalid shape', true);
+    else {
+      showTacticsNote('Added "' + String(name).trim() + '" to your tactics library.');
+      (document.getElementById('tactic-name') || {}).value = '';
+      (document.getElementById('tactic-sig') || {}).value = '';
+      refreshTactics();
+    }
+  });
+  if (tacticsPanel) tacticsPanel.addEventListener('click', (e) => e.stopPropagation());
 
   // ========== Init ==========
   onHoldDone(() => syncJournal());
@@ -3236,6 +3322,9 @@ window.addEventListener('beforeinstallprompt', (e) => {
   renderScalpList();
   renderPredStats();
   renderPredLog();
+  refreshTactics();
+  setTimeout(backfillTactics, 1200);
+  setInterval(refreshTactics, 60000);
   renderSyncStatus();
   loadRemoteModel();
   setTimeout(() => syncJournal(true), 5000);

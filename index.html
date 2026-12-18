@@ -42,9 +42,9 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>Kalshi Scalp Overlay</title>
-  <link rel="stylesheet" href="css/styles.css?v=36" />
+  <link rel="stylesheet" href="css/styles.css?v=37" />
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="js/app.js?v=71"></script>
+  <script type="module" src="js/app.js?v=72"></script>
   <script>
     (function () {
       var KEY = "kalshi_active_rule_v1";
@@ -423,7 +423,7 @@
               <h3>Overlay App</h3>
               <p class="app-sub">Install on your phone for a full-screen overlay. Public build covers the free chart; the private build unlocks Scalp + Trade while your access is active.</p>
             </div>
-            <span class="app-version" id="app-version" title="Current web build">v71</span>
+            <span class="app-version" id="app-version" title="Current web build">v72</span>
           </div>
 
           <div class="app-actions">
@@ -570,6 +570,33 @@
           <span class="auth-price-tag">$20 / 12 mo</span>
         </div>
       </div>
+    </div>
+
+    <!-- ==================== TACTICS / PATTERN BOX (v72) ==================== -->
+    <button id="tactics-launcher" class="tactics-launcher" type="button" title="Open pattern tactics library">
+      <span class="tactics-launcher-icon">◈</span> Tactics
+      <span id="tactics-count" class="tactics-launcher-count">0</span>
+    </button>
+    <div id="tactics-panel" class="tactics-panel hidden" role="dialog" aria-label="Pattern tactics library">
+      <div class="tactics-head">
+        <div>
+          <h3>Tactics · common 15m shapes</h3>
+          <p id="tactics-sub">Last 5 hours, one snapshot per 15m window. Upside-down shapes are kept too.</p>
+        </div>
+        <button id="tactics-close" class="icon-btn" type="button" title="Close tactics">×</button>
+      </div>
+      <div class="tactics-create">
+        <input id="tactic-name" type="text" maxlength="32" placeholder="Shape name (e.g. V Bottom)" aria-label="Shape name" />
+        <input id="tactic-sig" type="text" maxlength="7" placeholder="+0-++-0" aria-label="Shape signature (7 of +, -, 0)" />
+        <select id="tactic-arrow" aria-label="Shape direction">
+          <option value="up">↑ up</option>
+          <option value="down">↓ down</option>
+          <option value="flat">→ flat</option>
+        </select>
+        <button id="tactic-add" class="mini-btn" type="button">Add shape</button>
+      </div>
+      <div id="tactics-note" class="tactics-note hidden"></div>
+      <div id="tactics-grid" class="tactics-grid"></div>
     </div>
 
     <!-- ==================== SUPPORT + DONATE ==================== -->
