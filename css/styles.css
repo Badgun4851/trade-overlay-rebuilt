@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --bg: #0b0e11;
   --bg-secondary: #12161c;
   --border: #1e2329;
@@ -2017,3 +2017,7 @@ body.auth-open { overflow: hidden; }
   .rule-select { max-width: none; flex: 1; }
   .tab-nav { flex-wrap: wrap; }
 }
+
+/* False-reading alert (v71) */
+#false-reading-alert{position:absolute;left:12px;top:56px;z-index:25;background:rgba(139,0,0,.92);color:#fff;border:1px solid #ff6b6b;padding:8px 10px;border-radius:8px;font-size:12px;font-weight:700;max-width:360px;box-shadow:0 6px 18px rgba(0,0,0,.35);}
+#false-reading-alert.hidden{display:none !important;}
