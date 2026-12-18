@@ -121,6 +121,13 @@ export async function onLiveQuote(bid, ask, w, opts = {}) {
     }
     if (Number(s.daySpent || 0) >= limitsState.day) { armed = false; say('daily max reached (reset limit to continue)'); return { status: 'disarmed' }; }
     if (!allowEntry) { low = null; say(`${ruleName}: no new entry now`); return { status: 'paused' }; }
+    // Tactics library (v72): shape history that resolves DOWN blocks new YES buys.
+    const pb = opts.patternBias || (() => { try { return JSON.parse(localStorage.getItem('kalshi_tactics_bias_v1') || '{}') || {}; } catch { return {}; } })();
+    if (pb && pb.lean === -1 && (pb.confidence || 0) >= 0.6) {
+      low = null;
+      say(`${ruleName}: pattern bias NO (${pb.name || 'shape'} down ${Math.round((pb.confidence || 0) * 100)}%) - no new entry`);
+      return { status: 'paused' };
+    }
     if (!w || w.closeMs - now <= LOCK_SECS * 1000 || !(ask > 0)) { low = null; say('no entry now'); return { status: 'waiting' }; }
     if (ask !== low) { low = ask; lowAt = now; }
       if (now - lowAt < HOLD) { say('watching ' + ask + 'c'); return { status: 'watching' }; }

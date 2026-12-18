@@ -8,8 +8,9 @@ export const MIN_BET = 100;      // cents budget floor
 export const MAX_BET = 500;      // cents budget cap
 export const MIN_PROFIT_CENTS = 5; // default: take at least +5c/share after fees
 const ENTRY_HOLD = 3000, EXIT_HOLD = 500, MAX_GAP = 3000, NO_ENTRY_SECS = 240;
-const START = 2000; //  paper balance
+const START = 2000; // $20 paper balance
 const KEY = 'kalshi_bot_v1';
+const PATTERN_BIAS_KEY = 'kalshi_tactics_bias_v1';
 
 let s = { cash: START, pos: null, trades: [], takeProfitCents: MIN_PROFIT_CENTS, lastEntryAt: 0 };
 try { Object.assign(s, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch {}
@@ -21,6 +22,12 @@ let low = null, lowSince = 0, profitSince = 0, lastTick = 0, ticker = null;
 let settling = false, lastSettle = 0;
 export function getLastPaperEntryAt() { return Number(s.lastEntryAt) || 0; }
 export function hasPaperPos() { return !!(s && s.pos); }
+
+// Tactics library (v72): read the shape bias written by js/tactics.js. An
+// explicit opts.patternBias from the app wins; otherwise use the stored one.
+function readPatternBias() {
+  try { return JSON.parse(localStorage.getItem(PATTERN_BIAS_KEY) || '{}') || {}; } catch { return {}; }
+}
 
 // Kalshi fee in cents: ceil(0.07 * n * P * (1-P)), P = price in dollars.
 export function kalshiFeeCents(priceCents, shares = 1) {
@@ -88,7 +95,7 @@ async function settle() {
   settling = true;
   lastSettle = Date.now();
   try {
-    const res = await fetch(/api/kalshi/markets/, { cache: 'no-store' });
+    const res = await fetch(`/api/kalshi/markets/${encodeURIComponent(p.ticker)}`, { cache: 'no-store' });
     const result = res.ok ? (await res.json())?.market?.result : null;
     // settlement pays out at 100 or 0; no trading fee on settlement
     if (s.pos === p && (result === 'yes' || result === 'no')) close(result === 'yes' ? 100 : 0, 0, 'settled');
@@ -100,7 +107,7 @@ function render(state) {
   if (!el) return;
   const wins = s.trades.filter(x => x.net > 0).length;
   const net = s.trades.reduce((a, x) => a + x.net, 0);
-  el.textContent = Paper bot:  | W/L | net {(Math.abs(net) / 100).toFixed(2)} | cash {(s.cash / 100).toFixed(2)} | TP +c;
+  el.textContent = `Paper bot: ${state} | ${wins}W/${s.trades.length - wins}L | net ${net < 0 ? '-' : '+'}$${(Math.abs(net) / 100).toFixed(2)} | cash $${(s.cash / 100).toFixed(2)} | TP +${getTakeProfitCents()}c`;
 }
 
 export function onQuote(bid, ask, windowInfo, opts = {}) {
@@ -109,7 +116,7 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   lastTick = now;
   ticker = windowInfo.ticker;
   if (s.pos) {
-    if (s.pos.ticker !== ticker) { render(holding  @ c ( trade)); return settle(); }
+    if (s.pos.ticker !== ticker) { render(`holding ${s.pos.shares} @ ${s.pos.entry}c (${s.pos.tradeType || 'scalp'} trade)`); return settle(); }
     if (now >= s.pos.closeMs) { render('waiting for result'); return settle(); }
     const p = s.pos;
     const holdToSettlement = !!(opts.holdToSettlement || p.holdToSettlement || p.tradeType === 'settlement');
@@ -125,8 +132,8 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
     const exitFee = bid != null ? kalshiFeeCents(bid, p.shares) : 0;
     const unreal = bid != null ? (bid * p.shares - exitFee - p.cost) : 0;
     const label = holdToSettlement ? 'settlement trade' : (p.tradeType || 'scalp') + ' trade';
-    if (holdToSettlement) return render(holding  @ c () until settlement (now c, P/L c));
-    return render(holding  @ c (), sell >= c (now c, P/L c));
+    if (holdToSettlement) return render(`holding ${p.shares} @ ${p.entry}c (${label}) until settlement (now ${bid ?? '-'}c, P/L ${unreal}c)`);
+    return render(`holding ${p.shares} @ ${p.entry}c (${label}), sell >= ${p.target}c (now ${bid ?? '-'}c, P/L ${unreal}c)`);
   }
   profitSince = 0;
   const secsLeft = (windowInfo.closeMs - now) / 1000;
@@ -137,11 +144,19 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   if (opts.cooldownUntil && now < opts.cooldownUntil) {
     low = null;
     const left = Math.max(1, Math.ceil((opts.cooldownUntil - now) / 1000));
-    return render(cooldown s - waiting before next scalp entry.);
+    return render(`cooldown ${left}s - waiting before next scalp entry.`);
   }
   if (secsLeft <= NO_ENTRY_SECS || !(ask > 0) || ask > 99) { low = null; return render(secsLeft <= NO_ENTRY_SECS ? 'no entry (last 4m)' : 'no ask'); }
+
+  // Tactics bias: a shape that historically resolves DOWN pauses YES entries.
+  const pb = opts.patternBias || readPatternBias();
+  if (pb && pb.lean === -1 && (pb.confidence || 0) >= 0.6) {
+    low = null;
+    return render(`pattern bias: NO (${pb.name || 'shape'} leans down ${Math.round((pb.confidence || 0) * 100)}%) - skipping scalp entry`);
+  }
+
   if (ask !== low) { low = ask; lowSince = now; }
-  if (now - lowSince < ENTRY_HOLD) return render(watching ask c);
+  if (now - lowSince < ENTRY_HOLD) return render(`watching ask ${ask}c`);
   const o = orderSize(s.cash, low);
   if (o.shares <= 0) return render('cash too low');
   if (o.target > 99) return render('profit target unreachable');
@@ -158,5 +173,5 @@ export function onQuote(bid, ask, windowInfo, opts = {}) {
   low = null;
   save();
   const label = s.pos.tradeType === 'settlement' ? 'settlement trade' : 'scalp trade';
-  render(ought  @ c (fee c) as  -> sell >= c);
+  render(`bought ${o.shares} @ ${s.pos.entry}c (fee ${o.entryFee}c) as ${label} -> sell >= ${o.target}c`);
 }
