@@ -16,7 +16,7 @@ import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
 import { onQuote, getLastPaperEntryAt, hasPaperPos } from './bot.js?v=8';
 import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=15';
 import { initAuth, auth as authApi } from './auth.js?v=5';
-import * as Tactics from './tactics.js?v=1';
+import * as Tactics from './tactics.js?v=2';
 
 /**
  * Kalshi Scalp Overlay — main application.
@@ -224,6 +224,27 @@ import * as Tactics from './tactics.js?v=1';
       .filter(c => c && isFinite(c.time) && c.time >= startMin && c.time < startMin + 15 * 60)
       .sort((a,b) => a.time - b.time)
       .slice(0, 3);
+  }
+
+  // First ~3 minutes of the LIVE window as a tickable "image" for the tactics
+  // early-compare. Prefer the 1m tactics candles, then the 1m backup (5s mode
+  // rebuilds yesCandles into 5s buckets), then the normal 1m candles.
+  function firstWindowEarlyInfo() {
+    if (!windowInfo || !isFinite(windowInfo.startMs)) return { closes: [], bucket: null };
+    const startSec = Math.floor(windowInfo.startMs / 60000) * 60;
+    const sources = [];
+    if (Array.isArray(tacticsCandles) && tacticsCandles.length) sources.push(tacticsCandles);
+    if (Array.isArray(yesCandles1mBackup) && yesCandles1mBackup.length) sources.push(yesCandles1mBackup);
+    sources.push(yesCandles);
+    for (const src of sources) {
+      const closes = (src || [])
+        .filter(c => c && isFinite(c.time) && isFinite(c.close) && c.time >= startSec && c.time < startSec + 3 * 60)
+        .sort((a, b) => a.time - b.time)
+        .map(c => Number(c.close))
+        .slice(0, 3);
+      if (closes.length >= 2) return { closes, bucket: Math.floor(startSec / 900) };
+    }
+    return { closes: [], bucket: Math.floor(startSec / 900) };
   }
 
   function restingBookLean(ob) {
@@ -1364,7 +1385,10 @@ import * as Tactics from './tactics.js?v=1';
 
   async function fetchLastClosedWindow() {
     try {
-      const data = await kalshiGet(`/markets?status=closed&series_ticker=${encodeURIComponent(currentSeries)}&limit=20`);
+      // Kalshi uses status=settled for finished 15m markets; status=closed
+      // returns nothing. Bound the window so the read-only fallback is recent.
+      const nowSec = Math.floor(Date.now() / 1000);
+      const data = await kalshiGet(`/markets?status=settled&series_ticker=${encodeURIComponent(currentSeries)}&min_close_ts=${nowSec - 2 * 3600}&max_close_ts=${nowSec}&limit=20`);
       const now = Date.now();
       return (data.markets || [])
         .map((m) => {
@@ -2029,6 +2053,7 @@ import * as Tactics from './tactics.js?v=1';
 
       await backfillHistory(w);
       pruneCandles();
+      refreshTactics(); // early-image compare needs the fresh first-3m candles
       if (chartMode === 'candles' && (!currentZoom || currentZoom === 'fit')) applySessionRange(true);
       else applyZoom(currentZoom);
       await poll();
@@ -3235,12 +3260,25 @@ window.addEventListener('beforeinstallprompt', (e) => {
 
   function refreshTactics() {
     try {
-      const bias = Tactics.ingest(currentSeries, tacticsCandles);
+      const bias = Tactics.ingest(currentSeries, tacticsCandles, null, firstWindowEarlyInfo());
       Tactics.render(currentSeries, tacticsGrid);
       const st = Tactics.getStats(currentSeries);
       if (tacticsCount) tacticsCount.textContent = String(st.shapes || 0);
       const sub = document.getElementById('tactics-sub');
       if (sub) sub.textContent = `Last 5 hours - ${st.snapshots || 0} snapshots - ${st.shapes || 0} named shapes. Upside-down shapes are kept too and counted in the same family.`;
+
+      const earlyEl = document.getElementById('tactics-early');
+      const eb = Tactics.currentEarly();
+      if (earlyEl) {
+        if (eb && eb.source === 'early3') {
+          const word = eb.lean === 1 ? 'UP' : eb.lean === -1 ? 'DOWN' : 'FLAT';
+          earlyEl.textContent = `Early compare: first-3m image ${eb.earlySig} matched ${eb.samples} past windows → next ${word} ${Math.round((eb.confidence || 0) * 100)}% (${eb.name}). Bots use this bias.`;
+          earlyEl.className = 'tactics-early ' + (eb.lean === 1 ? 'up' : eb.lean === -1 ? 'down' : 'flat');
+        } else {
+          earlyEl.textContent = 'Early compare: waiting for the first 3 minutes of the live window and matching history.';
+          earlyEl.className = 'tactics-early muted';
+        }
+      }
       return bias;
     } catch (e) {
       console.error('tactics refresh error', e);
@@ -3343,7 +3381,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
   renderPredLog();
   refreshTactics();
   setTimeout(backfillTactics, 1200);
-  setInterval(refreshTactics, 60000);
+  setInterval(refreshTactics, 15000);
   setInterval(backfillTactics, 5 * 60 * 1000);
   renderSyncStatus();
   loadRemoteModel();
