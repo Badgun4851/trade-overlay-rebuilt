@@ -356,6 +356,7 @@ export function ingest(series, candles, currentSig, earlyInfo) {
   const eb = earlyCloses && earlyCloses.length ? earlyBiasFor(series, earlyCloses) : null;
   lastEarlyBias = eb;
   const bias = eb || fullBias; // early-image prediction wins when we have matches
+  bias.series = series; // stop a stale BTC bias leaking into ETH/SOL after a switch
   saveBias(bias);
   return bias;
 }
@@ -391,7 +392,9 @@ export function biasFor(series, sig) {
 
 /** Bias for the most recently ingested current-window shape. */
 export function currentBias(series) {
-  return readBias();
+  const b = readBias();
+  if (series && b.series && b.series !== series) return null;
+  return b;
 }
 
 export function addCustom(series, name, sig, arrow) {

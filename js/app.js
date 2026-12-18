@@ -16,7 +16,7 @@ import { onSpot, onBook, getHolds, onHoldDone } from './watcher.js?v=2';
 import { onQuote, getLastPaperEntryAt, hasPaperPos } from './bot.js?v=8';
 import { onLiveQuote, armLive, disarmLive as disarmLiveEngine, setLiveLimits, resetLiveLimits as resetLiveLimitsEngine, isLiveArmed, getLiveLimits } from './live.js?v=15';
 import { initAuth, auth as authApi } from './auth.js?v=5';
-import * as Tactics from './tactics.js?v=2';
+import * as Tactics from './tactics.js?v=3';
 
 /**
  * Kalshi Scalp Overlay — main application.
